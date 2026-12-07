@@ -425,6 +425,11 @@ def can(command: _CommandMethod, *args: Any, **kwargs: Any) -> Any:
     return command.can(*args, **kwargs)
 
 
+def cities() -> Any:
+    """The player's cities, and the listed shared cities, as the operation cities gives them."""
+    return _program.operate("cities", {})
+
+
 def read(name: str) -> Any:
     """Read any readable data by its name, such as map or positions."""
     return _program.read(name)

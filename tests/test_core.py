@@ -232,6 +232,7 @@ class CoreTest(unittest.TestCase):
             got.append(delivery.city.route_length(1, 2))
             got.append(delivery.city.tick)
             delivery.log("hello")
+            got.append(delivery.cities())
 
         self.start()
         self.event(1, "idle", car="1")
@@ -251,8 +252,11 @@ class CoreTest(unittest.TestCase):
         log = self.server.receive()
         self.assertEqual((log["name"], log["params"]), ("log", {"text": "hello"}))
         self.answer(log, value={})
+        listed = self.server.receive()
+        self.assertEqual((listed["type"], listed["name"]), ("operation", "cities"))
+        self.answer(listed, value=[{"id": "3"}])
         self.assertEqual(self.server.receive()["type"], "done")
-        self.assertEqual(got, ["north", "none", 150, 9])
+        self.assertEqual(got, ["north", "none", 150, 9, [{"id": "3"}]])
         self.assertEqual(self.errors, [])
 
     def test_ids_are_text_and_numbers_stay_numbers(self) -> None:
