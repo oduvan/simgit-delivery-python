@@ -16,8 +16,10 @@ import dataclasses
 import inspect
 import json
 import os
+import secrets
 import socket
 import sys
+import threading
 import traceback
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -36,6 +38,16 @@ class DeliveryError(Exception):
 # The socket ----------------------------------------------------------------------------
 
 
+_SOCKET_FIELDS = {f.name for f in dataclasses.fields(_api.SocketMessage)}
+
+
+def _message(**fields: Any) -> dict[str, Any]:
+    """A message of the socket, built through the generated shape SocketMessage, so that no
+    field is written that the API description lacks. Fields left as None are left out."""
+    shaped = _api.SocketMessage(**fields)
+    return {k: v for k, v in dataclasses.asdict(shaped).items() if v is not None}
+
+
 class _Line:
     """One line of JSON each way, over the Unix socket the server or the runner gives."""
 
@@ -46,14 +58,19 @@ class _Line:
         self._writer = self._sock.makefile("w", encoding="utf-8", newline="\n")
 
     def send(self, message: dict[str, Any]) -> None:
-        self._writer.write(json.dumps(message, separators=(",", ":")) + "\n")
+        # allow_nan=False: NaN and infinity are not JSON, and the server could not read them.
+        self._writer.write(json.dumps(message, separators=(",", ":"), allow_nan=False) + "\n")
         self._writer.flush()
 
     def receive(self) -> dict[str, Any]:
         line = self._reader.readline()
         if not line:
             raise ConnectionError("the server closed the socket")
-        return json.loads(line)
+        message = json.loads(line)
+        unknown = set(message) - _SOCKET_FIELDS
+        if unknown or message.get("type") is None:
+            raise ConnectionError(f"the server sent a message the API description does not describe: {sorted(unknown)}")
+        return message
 
 
 # The program ---------------------------------------------------------------------------
@@ -69,7 +86,12 @@ class _Program:
         self.waiting: collections.deque[dict[str, Any]] = collections.deque()
         self.cache: dict[str, Any] = {}
         self.next_id = 0
+        # A sender's id must be unique within one company in one city, also across restarts
+        # and across the company's repositories, so every run starts its ids with a random part.
+        self.run_id = secrets.token_hex(6)
         self.hello: dict[str, Any] = {}
+        # One thread at a time talks to the server. Calls from another thread wait their turn.
+        self.lock = threading.RLock()
 
     # -- asking the server --
 
@@ -78,16 +100,26 @@ class _Program:
         handed out after the handler that waits ends: one handler at a time."""
         if self.line is None:
             raise DeliveryError("the program is not connected to the game yet: send commands from a handler")
-        self.next_id += 1
-        message = dict(message, id=f"m{self.next_id}")
-        self.line.send(message)
-        while True:
-            got = self.line.receive()
-            if got.get("type") == "event":
-                self.waiting.append(got)
-                continue
-            if got.get("type") == "answer" and got.get("id") == message["id"]:
-                return got
+        with self.lock:
+            self.next_id += 1
+            message = dict(message, id=f"{self.run_id}-{self.next_id}")
+            try:
+                self.line.send(message)
+            except ValueError as e:
+                raise DeliveryError(f"the message cannot be written as JSON: {e}") from e
+            while True:
+                got = self.line.receive()
+                if got.get("type") == "event":
+                    self.waiting.append(got)
+                    continue
+                if got.get("type") != "answer":
+                    continue
+                if got.get("id") == message["id"]:
+                    return got
+                if got.get("id") is None and got.get("error"):
+                    # The server could not read the message far enough to know its id; only
+                    # this message waits, so the answer is for it.
+                    return got
 
     def read(self, name: str) -> Any:
         """Read one piece of readable data. Within one handler the answer is kept, so reading
@@ -95,7 +127,7 @@ class _Program:
         if name not in _api.DATA:
             raise AttributeError(f"there is no readable data {name!r}")
         if name not in self.cache:
-            answer = self.ask({"type": "read", "name": name})
+            answer = self.ask(_message(type="read", name=name))
             if answer.get("error"):
                 raise DeliveryError(answer["error"], answer.get("code"))
             self.cache[name] = answer.get("value")
@@ -105,42 +137,45 @@ class _Program:
         """Do an operation of the API and return its value."""
         if name not in _api.OPERATIONS:
             raise AttributeError(f"there is no operation {name!r}")
-        answer = self.ask({"type": "operation", "name": name, "params": params})
+        answer = self.ask(_message(type="operation", name=name, params=params))
         if answer.get("error"):
             raise DeliveryError(answer["error"], answer.get("code"))
-        if name in ("memory_write", "memory_remove"):
-            self.cache.pop("memory", None)
         return answer.get("value")
 
     def command(self, name: str, params: dict[str, Any], depth: int = 2) -> Answer:
         """Send a command, with the file and line of the code that sent it."""
         caller = inspect.stack()[depth]
-        answer = self.ask({
-            "type": "command", "name": name, "params": params,
-            "file": os.path.basename(caller.filename), "line": caller.lineno,
-        })
+        answer = self.ask(_message(type="command", name=name, params=params, file=_where(caller.filename), line=caller.lineno))
         if answer.get("error"):
             raise DeliveryError(answer["error"], answer.get("code"))
-        self.cache.clear()  # what the code reads next may have changed by its own command
         return Answer(accepted=bool(answer.get("accepted")), code=answer.get("code") or "",
                       command_id=answer.get("command_id"))
 
     # -- running --
 
-    def run(self, path: str) -> None:
-        """Connect, say which events the handlers want, and hand out events until the server
-        closes the socket."""
+    def connect(self, path: str) -> None:
+        """Connect to the socket and read hello, as the first steps of a start."""
         self.line = _Line(path)
         self.hello = self.line.receive()
         if self.hello.get("type") != "hello":
             raise ConnectionError(f"the server did not start with hello: {self.hello}")
+
+    def run(self, path: str) -> None:
+        """Connect, then serve: the order of a start when the start file has run already."""
+        self.connect(path)
+        self.serve()
+
+    def serve(self) -> None:
+        """Say which events the handlers want, and hand out events until the server closes the
+        socket."""
+        assert self.line is not None
         events = []
         for name, (_, limit) in self.handlers.items():
             sub: dict[str, Any] = {"name": name}
             if limit is not None:
                 sub["limit"] = limit
             events.append(sub)
-        self.line.send({"type": "ready", "events": events})
+        self.line.send(_message(type="ready", events=events))
         while True:
             message = self.waiting.popleft() if self.waiting else self.line.receive()
             if message.get("type") == "event":
@@ -159,7 +194,7 @@ class _Program:
             traceback.print_exc(file=sys.stderr)
         finally:
             assert self.line is not None
-            self.line.send({"type": "done", "number": message.get("number")})
+            self.line.send(_message(type="done", number=message.get("number")))
 
 
 _program = _Program()
@@ -169,6 +204,13 @@ def _event(fields: dict[str, Any]) -> SimpleNamespace:
     """An event as the handler gets it: every field of the event shape, None when missing."""
     names = [f.name for f in dataclasses.fields(_api.Event)]
     return SimpleNamespace(**{n: fields.get(n) for n in names})
+
+
+def _where(filename: str) -> str:
+    """The file of a caller, as the player knows it: relative to the folder the program runs
+    in, with its folders, such as lib/route.py."""
+    path = os.path.relpath(filename)
+    return os.path.basename(filename) if path.startswith("..") else path
 
 
 def _id(value: Any) -> str:
@@ -233,20 +275,27 @@ class _CommandMethod:
         self._command = f"{thing}.{name}"
         self._thing = thing
         self._thing_id = thing_id
-        fields = [f.name for f in dataclasses.fields(_params_class(self._command))]
-        self._params = [f for f in fields if f not in (thing, "reason")]
+        fields = dataclasses.fields(_params_class(self._command))
+        self._params = [f.name for f in fields if f.name not in (thing, "reason")]
+        # A field of the kind id or text is text on the wire; a whole number stays a number.
+        self._text = {f.name for f in fields if str(f.type).startswith("str")}
+
+    def _value(self, name: str, value: Any) -> Any:
+        if name in self._text and (isinstance(value, (int, str)) or hasattr(value, "id")):
+            return _id(value)
+        return value
 
     def _build(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
         if len(args) > len(self._params):
             raise TypeError(f"{self._command} takes {len(self._params)} values: {', '.join(self._params) or 'none'}")
         params: dict[str, Any] = {self._thing: self._thing_id}
         for name, value in zip(self._params, args):
-            params[name] = _id(value) if isinstance(value, (int, str)) or hasattr(value, "id") else value
+            params[name] = self._value(name, value)
         for name, value in kwargs.items():
             if name not in self._params and name != "reason":
                 raise TypeError(f"{self._command} has no parameter {name!r}")
             if value is not None:
-                params[name] = value
+                params[name] = self._value(name, value)
         return params
 
     def __call__(self, *args: Any, **kwargs: Any) -> Answer:
@@ -307,7 +356,8 @@ class _Me:
 
     @property
     def cars(self) -> Cars:
-        return Cars(_program.read("me.cars"))
+        # Read from me, so that the cars and the rest of me are of the same tick.
+        return Cars(_program.read("me")["cars"])
 
     def __getattr__(self, name: str) -> Any:
         me = _program.read("me")
@@ -366,6 +416,15 @@ class _Memory:
 memory = _Memory()
 
 
+def can(command: _CommandMethod, *args: Any, **kwargs: Any) -> Any:
+    """What a command would do if it were sent now, without sending it:
+    can(car.go_to, place). The answer has accepted, code, and for a drive route_length and
+    ticks."""
+    if not isinstance(command, _CommandMethod):
+        raise TypeError("can takes a command of a thing, such as can(car.go_to, place)")
+    return command.can(*args, **kwargs)
+
+
 def read(name: str) -> Any:
     """Read any readable data by its name, such as map or positions."""
     return _program.read(name)
@@ -379,10 +438,21 @@ def log(text: Any) -> None:
 def run() -> None:
     """Connect to the socket in DELIVERY_SOCKET and hand out events until the server closes
     it. python -m delivery calls this after the start file has run."""
+    if _program.line is None:
+        connect()
+    try:
+        _program.serve()
+    except ConnectionError:
+        pass  # the server closed the socket: the program ends
+
+
+def connect() -> None:
+    """Connect to the socket in DELIVERY_SOCKET and read hello. python -m delivery does this
+    before it runs the start file, as communication.md orders a start."""
     path = os.environ.get("DELIVERY_SOCKET")
     if not path:
         raise SystemExit("DELIVERY_SOCKET is not set: the code container or the runner sets it to the game's socket")
     try:
-        _program.run(path)
-    except ConnectionError:
-        pass  # the server closed the socket: the program ends
+        _program.connect(path)
+    except (ConnectionRefusedError, FileNotFoundError) as e:
+        raise SystemExit(f"no game answers at {path}: {e}") from e

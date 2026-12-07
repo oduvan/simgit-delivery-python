@@ -11,6 +11,6 @@ Run the start file with python -m delivery main.py. The game's code container an
 do this, and give the program its socket in DELIVERY_SOCKET.
 """
 
-from ._core import Answer, Car, Cars, DeliveryError, city, log, me, memory, on, read, run
+from ._core import Answer, Car, Cars, DeliveryError, can, city, connect, log, me, memory, on, read, run
 
-__all__ = ["Answer", "Car", "Cars", "DeliveryError", "city", "log", "me", "memory", "on", "read", "run"]
+__all__ = ["Answer", "Car", "Cars", "DeliveryError", "can", "city", "connect", "log", "me", "memory", "on", "read", "run"]

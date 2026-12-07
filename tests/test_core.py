@@ -61,6 +61,10 @@ class FakeServer:
 
     def close(self) -> None:
         if self.conn is not None:
+            try:
+                self.conn.shutdown(socket.SHUT_RDWR)  # the reader's file keeps the socket open otherwise
+            except OSError:
+                pass
             self.conn.close()
         self.listener.close()
 
@@ -130,12 +134,12 @@ class CoreTest(unittest.TestCase):
         self.event(1, "idle", car="1", why="arrived")
         self.event(2, "idle", car="2", why="arrived")
         read = self.server.receive()
-        self.assertEqual((read["type"], read["name"]), ("read", "me.cars"))
-        self.answer(read, value=[{"id": "1"}])
+        self.assertEqual((read["type"], read["name"]), ("read", "me"))
+        self.answer(read, value={"cars": [{"id": "1"}]})
         self.assertEqual(self.server.receive(), {"type": "done", "number": 1})
         read = self.server.receive()  # the second handler reads again: the cache was emptied
-        self.assertEqual(read["name"], "me.cars")
-        self.answer(read, value=[{"id": "1"}, {"id": "2"}])
+        self.assertEqual(read["name"], "me")
+        self.answer(read, value={"cars": [{"id": "1"}, {"id": "2"}]})
         self.assertEqual(self.server.receive(), {"type": "done", "number": 2})
         self.assertEqual(seen, ["1:1", "2:1,2"])
         self.assertEqual(overlaps, [], "two handlers ran at once")
@@ -154,12 +158,9 @@ class CoreTest(unittest.TestCase):
         self.start()
         self.event(1, "idle", car="1")
         read = self.server.receive()
-        self.assertEqual(read["name"], "me.cars")
-        self.answer(read, value=[{"id": "1"}])
-        read = self.server.receive()
         self.assertEqual(read["name"], "me")
-        self.answer(read, value={"company": "1", "cash": 5000, "cars": [], "drivers": []})
-        self.assertEqual(self.server.receive()["type"], "done")  # no third read
+        self.answer(read, value={"company": "1", "cash": 5000, "cars": [{"id": "1"}], "drivers": []})
+        self.assertEqual(self.server.receive()["type"], "done")  # no second read: me is kept
         self.assertEqual(cash, [5000, 5000])
 
     def test_a_command_carries_its_reason_file_and_line(self) -> None:
@@ -172,12 +173,12 @@ class CoreTest(unittest.TestCase):
 
         self.start()
         self.event(1, "idle", car="4")
-        self.answer(self.server.receive(), value=[{"id": "4"}])
+        self.answer(self.server.receive(), value={"cars": [{"id": "4"}]})
         command = self.server.receive()
         self.assertEqual(command["type"], "command")
         self.assertEqual(command["name"], "car.go_to")
         self.assertEqual(command["params"], {"car": "4", "place": "7", "reason": "the far shop"})
-        self.assertEqual(command["file"], "test_core.py")
+        self.assertEqual(command["file"], os.path.relpath(__file__))
         self.assertIsInstance(command["line"], int)
         self.answer(command, accepted=True, command_id="12")
         self.assertEqual(self.server.receive()["type"], "done")
@@ -192,7 +193,7 @@ class CoreTest(unittest.TestCase):
 
         self.start()
         self.event(1, "idle", car="4")
-        self.answer(self.server.receive(), value=[{"id": "4"}])
+        self.answer(self.server.receive(), value={"cars": [{"id": "4"}]})
         command = self.server.receive()
         self.assertEqual(command["params"], {"car": "4"})
         self.answer(command, accepted=False, code="not_driving")
@@ -253,6 +254,164 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(self.server.receive()["type"], "done")
         self.assertEqual(got, ["north", "none", 150, 9])
         self.assertEqual(self.errors, [])
+
+    def test_ids_are_text_and_numbers_stay_numbers(self) -> None:
+        @delivery.on.idle
+        def free(event):
+            car = delivery.me.cars[event.car]
+            car.go_to(place=7)  # a keyword id is text on the wire, as a positional one
+            car.refuel(30)  # a whole number stays a number
+
+        self.start()
+        self.event(1, "idle", car="4")
+        self.answer(self.server.receive(), value={"cars": [{"id": "4"}]})
+        go = self.server.receive()
+        self.assertEqual(go["params"], {"car": "4", "place": "7"})
+        self.answer(go, accepted=True, command_id="1")
+        fuel = self.server.receive()
+        self.assertEqual(fuel["params"], {"car": "4", "amount": 30})
+        self.answer(fuel, accepted=True, command_id="2")
+        self.assertEqual(self.server.receive()["type"], "done")
+        self.assertEqual(self.errors, [])
+
+    def test_a_command_keeps_what_was_read(self) -> None:
+        @delivery.on.idle
+        def free(event):
+            delivery.me.cars[event.car].halt()
+            delivery.me.cash  # still from the same read: no second read after a command
+
+        self.start()
+        self.event(1, "idle", car="4")
+        self.answer(self.server.receive(), value={"cash": 1, "cars": [{"id": "4"}]})
+        halt = self.server.receive()
+        self.assertEqual(halt["type"], "command")
+        self.answer(halt, accepted=True, command_id="1")
+        self.assertEqual(self.server.receive()["type"], "done")
+
+    def test_message_ids_differ_between_runs(self) -> None:
+        @delivery.on.idle
+        def free(event):
+            delivery.me.cash
+
+        self.start()
+        self.event(1, "idle", car="4")
+        first = self.server.receive()
+        self.assertRegex(first["id"], r"^[0-9a-f]{12}-1$")
+        self.assertNotEqual(_core._Program().run_id, _core._program.run_id)
+        self.answer(first, value={"cash": 1})
+        self.server.receive()
+
+    def test_an_error_with_no_id_ends_the_wait(self) -> None:
+        failures: list[str] = []
+
+        @delivery.on.idle
+        def free(event):
+            try:
+                delivery.me.cash
+            except delivery.DeliveryError as e:
+                failures.append(str(e))
+
+        self.start()
+        self.event(1, "idle", car="4")
+        self.server.receive()
+        self.server.send({"type": "answer", "error": "the message is not JSON", "code": "bad_message"})
+        self.assertEqual(self.server.receive()["type"], "done")
+        self.assertEqual(len(failures), 1)
+
+    def test_not_a_number_is_refused_before_it_is_sent(self) -> None:
+        failures: list[str] = []
+
+        @delivery.on.idle
+        def free(event):
+            try:
+                delivery.me.cars[event.car].refuel(float("nan"))
+            except delivery.DeliveryError as e:
+                failures.append(str(e))
+
+        self.start()
+        self.event(1, "idle", car="4")
+        self.answer(self.server.receive(), value={"cars": [{"id": "4"}]})
+        self.assertEqual(self.server.receive()["type"], "done")  # the command was never sent
+        self.assertEqual(len(failures), 1)
+
+    def test_can_at_the_top(self) -> None:
+        got: list = []
+
+        @delivery.on.idle
+        def free(event):
+            car = delivery.me.cars[event.car]
+            got.append(delivery.can(car.go_to, "7"))
+
+        self.start()
+        self.event(1, "idle", car="4")
+        self.answer(self.server.receive(), value={"cars": [{"id": "4"}]})
+        ask = self.server.receive()
+        self.assertEqual((ask["type"], ask["name"]), ("operation", "can"))
+        self.assertEqual(ask["params"]["command"], {"name": "car.go_to", "params": {"car": "4", "place": "7"}})
+        self.answer(ask, value={"accepted": True, "route_length": 120, "ticks": 4})
+        self.assertEqual(self.server.receive()["type"], "done")
+        self.assertEqual(got[0]["ticks"] if isinstance(got[0], dict) else got[0].ticks, 4)
+        with self.assertRaises(TypeError):
+            delivery.can(print)
+
+    def test_one_thread_at_a_time(self) -> None:
+        both = threading.Barrier(2)
+        values: list[int] = []
+
+        @delivery.on.idle
+        def free(event):
+            def other():
+                both.wait()
+                values.append(_core._program.operate("log", {"text": "from a thread"}) or 0)
+
+            t = threading.Thread(target=other)
+            t.start()
+            both.wait()
+            delivery.me.cash
+            t.join()
+
+        self.start()
+        self.event(1, "idle", car="4")
+        first = self.server.receive()
+        # While the first call waits for its answer, the other thread sends nothing.
+        with self.assertRaises(queue.Empty):
+            self.server.got.get(timeout=0.3)
+        self.answer(first, value={"cash": 1} if first["type"] == "read" else {})
+        second = self.server.receive()
+        self.answer(second, value={"cash": 1} if second["type"] == "read" else {})
+        self.assertEqual(self.server.receive()["type"], "done")
+        self.assertEqual(self.errors, [])
+
+    def test_the_start_file_runs_after_hello(self) -> None:
+        """python -m delivery connects and reads hello before the start file runs, so a start
+        file may read and send at once; ready comes after it."""
+        start = os.path.join(self.server.dir, "main.py")
+        with open(start, "w") as f:
+            f.write("import delivery\nprint(delivery.me.cash)\n@delivery.on.idle\ndef free(event):\n    pass\n")
+        env = dict(os.environ, DELIVERY_SOCKET=self.server.path, PYTHONPATH=os.path.join(os.path.dirname(__file__), ".."))
+        import subprocess
+        child = subprocess.Popen([sys.executable, "-m", "delivery", start], env=env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.kill)
+        self.server.send({"type": "hello", "company": "1", "repository": "ana-k/cars", "city": "3", "tick": 0})
+        read = self.server.receive()
+        self.assertEqual((read["type"], read["name"]), ("read", "me"))
+        self.answer(read, value={"cash": 77})
+        ready = self.server.receive()
+        self.assertEqual((ready["type"], ready["events"]), ("ready", [{"name": "idle"}]))
+        self.server.close()
+        out, _ = child.communicate(timeout=5)
+        child.stdout.close()
+        self.assertEqual(out.strip(), "77")
+
+    def test_no_game_at_the_socket(self) -> None:
+        import subprocess
+        env = dict(os.environ, DELIVERY_SOCKET=os.path.join(self.server.dir, "none.sock"), PYTHONPATH=os.path.join(os.path.dirname(__file__), ".."))
+        start = os.path.join(self.server.dir, "main.py")
+        with open(start, "w") as f:
+            f.write("import delivery\n")
+        done = subprocess.run([sys.executable, "-m", "delivery", start], env=env, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("no game answers", done.stderr)
 
 
 if __name__ == "__main__":

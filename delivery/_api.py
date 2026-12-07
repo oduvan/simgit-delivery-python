@@ -301,10 +301,8 @@ class SocketMessage:
     id: str | None = None
     # read: the readable data, such as me.cars. command and operation: its name, such as car.go_to.
     name: str | None = None
-    # command and operation: the parameters.
+    # command and operation: the parameters. A command's reason is among them, as reason.
     params: Any | None = None
-    # command: why it was sent.
-    reason: str | None = None
     # command: the file of the code that sent it.
     file: str | None = None
     # command: the line of the code that sent it.

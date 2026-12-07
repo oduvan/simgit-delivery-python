@@ -1,10 +1,11 @@
-"""python -m delivery main.py runs the start file, which registers its handlers, and then
-hands out events to them until the game closes the socket."""
+"""python -m delivery main.py starts a program in the order communication.md gives: it
+connects to the socket and reads hello, runs the start file, which registers its handlers,
+and then sends ready and hands out events until the game closes the socket."""
 
 import runpy
 import sys
 
-from ._core import run
+from ._core import connect, run
 
 
 def main() -> None:
@@ -12,6 +13,7 @@ def main() -> None:
         raise SystemExit("usage: python -m delivery <start file>")
     start = sys.argv[1]
     sys.argv = [start]
+    connect()
     runpy.run_path(start, run_name="__main__")
     run()
 

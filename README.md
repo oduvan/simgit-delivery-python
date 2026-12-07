@@ -15,7 +15,12 @@ def next_job(event):
 Your program gets only the events it has a handler for. Each event carries only its own data;
 read the rest when you need it, with `me`, `city`, `memory` and `read(name)`. A car's commands
 are its methods, such as `car.go_to(place)` and `car.halt()`, and every command can take a
-`reason`, which the game shows in your history of decisions.
+`reason`, which the game shows in your history of decisions. `can(car.go_to, place)` asks what
+a command would do, without sending it.
+
+What you read stays the same while one handler runs, also after your own commands: the game
+applies commands at the next tick. One thread at a time talks to the game; if your program
+uses threads, a call from a second thread waits until the first call has its answer.
 
 On the game's server your program runs in a code container, and the game supplies this library
 itself. You install it on your own machine so that your editor knows the names.
