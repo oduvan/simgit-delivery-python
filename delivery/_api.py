@@ -349,12 +349,12 @@ class Changes:
     newest: int
 
 
-# LiveMessage is a shape of the API. One message on the live line of the city page: first a full picture, then one message for each tick, and one when the city goes to sleep.
+# LiveMessage is a shape of the API. One message on the live line of the city page. The first one says who the viewer is, and holds a full picture, unless the browser named a tick that is not long ago. Then comes one message for each tick, and one when the city goes to sleep. When there was nothing to say for 10 seconds, an empty message says that the line is alive.
 @dataclass(frozen=True, kw_only=True)
 class LiveMessage:
-    # The full picture, in the first message.
+    # The full picture. Only in the first message.
     picture: Picture | None = None
-    # With the picture: the viewer's own company, for a player of the city.
+    # The viewer's own company. Only in the first message; missing there, the viewer only watches.
     me: Me | None = None
     # What changed in one tick.
     tick: TickChange | None = None
