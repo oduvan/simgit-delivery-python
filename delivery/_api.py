@@ -209,6 +209,8 @@ class Company:
 # Picture is a shape of the API. The public data of a city at one tick: what a visitor sees.
 @dataclass(frozen=True, kw_only=True)
 class Picture:
+    # What the city is called.
+    name: str
     # The city as a whole.
     city: City
     # The map.
@@ -390,6 +392,8 @@ class MemoryValue:
 class CityEntry:
     # The city.
     city: str
+    # What the city is called.
+    name: str
     # The player's company there.
     company: str
     # Its name.
@@ -407,12 +411,32 @@ class CityEntry:
 # NewCity is a shape of the API. What the website sends to create a solo city. This is not a call of the player API: only a signed-in player can do it.
 @dataclass(frozen=True, kw_only=True)
 class NewCity:
+    # What the city is called, 1 to 40 characters.
+    name: str
     # The name of the player's company, 1 to 40 characters.
     company_name: str
     # The settings. solo must be true.
     settings: Settings
     # The seed, as a whole number. Left out, the server draws one.
     seed: str | None = None
+
+
+# Session is a shape of the API. Who the website is talking to. A visitor gets it too. An access key does not sign in to the website, so with one the answer is that of a visitor.
+@dataclass(frozen=True, kw_only=True)
+class Session:
+    # The address of the hub, where signing in and signing out happen.
+    hub: str
+    # The player who is signed in. Left out for a visitor.
+    player: SessionPlayer | None = None
+
+
+# SessionPlayer is a shape of the API. The player who is signed in, as the website shows them.
+@dataclass(frozen=True, kw_only=True)
+class SessionPlayer:
+    # The name of their GitHub account.
+    login: str
+    # The name they gave on GitHub. It may be empty.
+    name: str
 
 
 # NewKey is a shape of the API. What the website sends to make an access key. Only a signed-in player can do it.
