@@ -48,12 +48,29 @@ def _message(**fields: Any) -> dict[str, Any]:
     return {k: v for k, v in dataclasses.asdict(shaped).items() if v is not None}
 
 
-class _Line:
-    """One line of JSON each way, over the Unix socket the server or the runner gives."""
+def _dial(address: str) -> socket.socket:
+    """Open the line to the game. The address is the path of a Unix socket. On a machine without
+    one, such as Windows, the runner gives tcp://127.0.0.1:<port>/<secret>: a port of this
+    machine, which every program on it can reach, so the first line sent there is the secret."""
+    if address.startswith("tcp://"):
+        where, _, secret = address[len("tcp://"):].partition("/")
+        host, _, port = where.rpartition(":")
+        line = socket.create_connection((host, int(port)))
+        line.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # a small message goes out at once
+        line.sendall(secret.encode() + b"\n")
+        return line
+    if not hasattr(socket, "AF_UNIX"):
+        raise ValueError("this machine has no Unix sockets, so the address must begin with tcp://")
+    line = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    line.connect(address)
+    return line
 
-    def __init__(self, path: str):
-        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._sock.connect(path)
+
+class _Line:
+    """One line of JSON each way, over the socket the server or the runner gives."""
+
+    def __init__(self, address: str):
+        self._sock = _dial(address)
         self._reader = self._sock.makefile("r", encoding="utf-8", newline="\n")
         self._writer = self._sock.makefile("w", encoding="utf-8", newline="\n")
 
@@ -153,16 +170,16 @@ class _Program:
 
     # -- running --
 
-    def connect(self, path: str) -> None:
+    def connect(self, address: str) -> None:
         """Connect to the socket and read hello, as the first steps of a start."""
-        self.line = _Line(path)
+        self.line = _Line(address)
         self.hello = self.line.receive()
         if self.hello.get("type") != "hello":
             raise ConnectionError(f"the server did not start with hello: {self.hello}")
 
-    def run(self, path: str) -> None:
+    def run(self, address: str) -> None:
         """Connect, then serve: the order of a start when the start file has run already."""
-        self.connect(path)
+        self.connect(address)
         self.serve()
 
     def serve(self) -> None:
@@ -454,10 +471,11 @@ def run() -> None:
 def connect() -> None:
     """Connect to the socket in DELIVERY_SOCKET and read hello. python -m delivery does this
     before it runs the start file, as communication.md orders a start."""
-    path = os.environ.get("DELIVERY_SOCKET")
-    if not path:
+    address = os.environ.get("DELIVERY_SOCKET")
+    if not address:
         raise SystemExit("DELIVERY_SOCKET is not set: the code container or the runner sets it to the game's socket")
     try:
-        _program.connect(path)
-    except (ConnectionRefusedError, FileNotFoundError) as e:
-        raise SystemExit(f"no game answers at {path}: {e}") from e
+        _program.connect(address)
+    except (OSError, ValueError) as e:
+        shown = address.rpartition("/")[0] if address.startswith("tcp://") else address  # the secret stays out of the log
+        raise SystemExit(f"no game answers at {shown}: {e}") from e

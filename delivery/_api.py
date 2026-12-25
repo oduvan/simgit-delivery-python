@@ -349,12 +349,12 @@ class Changes:
     newest: int
 
 
-# LiveMessage is a shape of the API. One message on the live line of the city page. The first one says who the viewer is, and holds a full picture, unless the browser named a tick that is not long ago. Then comes one message for each tick, and one when the city goes to sleep. When there was nothing to say for 10 seconds, an empty message says that the line is alive.
+# LiveMessage is a shape of the API. One message on the live line of the city page. The first one says who the viewer is, and holds a full picture, unless the browser named a tick that is not long ago. Then comes one message for each tick, and one when the city goes to sleep. A viewer who fell more than 100 ticks behind gets a full picture again in place of the ticks. When there was nothing to say for 10 seconds, an empty message says that the line is alive.
 @dataclass(frozen=True, kw_only=True)
 class LiveMessage:
-    # The full picture. Only in the first message.
+    # The full picture: in the first message, and when the viewer fell far behind.
     picture: Picture | None = None
-    # The viewer's own company. Only in the first message; missing there, the viewer only watches.
+    # The viewer's own company. Only in the first message and next to a picture; missing there, the viewer only watches.
     me: Me | None = None
     # What changed in one tick.
     tick: TickChange | None = None
@@ -436,6 +436,8 @@ class Session:
     hub: str
     # The player who is signed in. Left out for a visitor.
     player: SessionPlayer | None = None
+    # True in a local run: the city is on the player's own machine, nobody signs in, and the hub is empty.
+    local: bool | None = None
 
 
 # SessionPlayer is a shape of the API. The player who is signed in, as the website shows them.
@@ -467,6 +469,153 @@ class AccessKey:
     last_used: str | None = None
     # The key itself: only in the answer that makes it.
     key: str | None = None
+
+
+# RunnerStart is a shape of the API. What a local run begins with: the first line on the input of the runner.
+@dataclass(frozen=True, kw_only=True)
+class RunnerStart:
+    # The seed of the new city, as a whole number. Left out, the runner draws one.
+    seed: str | None = None
+    # The settings of the new city. solo must be true for one program, and false for several.
+    settings: Settings
+    # The programs, each with a company of its own, in the order the companies join.
+    programs: list[RunnerProgram]
+    # How many ticks run in a second, at most. 1 is the speed of the real game, and 0 is as fast as it goes. Left out, it is 1.
+    speed: int | None = None
+    # Whether the run begins paused.
+    paused: bool | None = None
+    # The tick at which the run says finished and pauses. Left out, it goes on until it is ended.
+    until: int | None = None
+    # The port of the local address. Left out, the runner takes a free one.
+    port: int | None = None
+
+
+# RunnerProgram is a shape of the API. One program of a local run.
+@dataclass(frozen=True, kw_only=True)
+class RunnerProgram:
+    # What the program is called, such as main.py, 1 to 100 characters.
+    name: str
+    # The name of its company, 1 to 40 characters.
+    company_name: str
+
+
+# RunnerMessage is a shape of the API. One line on the output of the runner. Its type says which message it is, and only the fields of that type are there.
+@dataclass(frozen=True, kw_only=True)
+class RunnerMessage:
+    # Which message it is. ready: the city is there and waits for its programs. program: a program came or went away. event: a program was told an event. command: a program sent a command. log: a program wrote a line into its log. finished: the run reached its last tick, and pauses. error: the runner cannot go on, and ends.
+    # One of: ready, program, event, command, log, finished, error.
+    type: Literal["ready", "program", "event", "command", "log", "finished", "error"]
+    # ready: the address of the city page, for a browser on this machine.
+    address: str | None = None
+    # ready: the seed of the city.
+    seed: str | None = None
+    # ready: the version of the rules.
+    rules: int | None = None
+    # ready: the commit of the game the runner was built from.
+    commit: str | None = None
+    # ready: where each program connects, in the order of the start.
+    programs: list[RunnerLine] | None = None
+    # ready: the folder with the Python client library that fits this runner. It belongs into PYTHONPATH.
+    python: str | None = None
+    # program, event, command and log: the company of the program.
+    company: str | None = None
+    # Every type but ready and error: the tick the city is at.
+    tick: int | None = None
+    # program: true when it came, false when it went away. While a program is away, the city waits.
+    here: bool | None = None
+    # event: the event.
+    event: Event | None = None
+    # command: its name, such as car.go_to.
+    name: str | None = None
+    # command: its parameters, with its reason among them.
+    params: Any | None = None
+    # command: the file of the code that sent it.
+    file: str | None = None
+    # command: the line of the code that sent it.
+    line: int | None = None
+    # command: the answer it got.
+    answer: CommandAnswer | None = None
+    # log: the line. error: a sentence that says what is wrong.
+    text: str | None = None
+    # finished: the fingerprint of the city. Two runs with the same fingerprint at the same tick ended with the same city.
+    fingerprint: str | None = None
+
+
+# RunnerLine is a shape of the API. Where one program of a local run connects.
+@dataclass(frozen=True, kw_only=True)
+class RunnerLine:
+    # Its company.
+    company: str
+    # What belongs into DELIVERY_SOCKET when the program is started.
+    socket: str
+
+
+# LocalRun is a shape of the API. How a local run stands, for its page. It is asked for at /api/run, which only a local run has.
+@dataclass(frozen=True, kw_only=True)
+class LocalRun:
+    # Where the run started, in words, such as: a new city.
+    started_from: str
+    # The seed of the city. Left out when the player may not know it.
+    seed: str | None = None
+    # The programs, in the order of their companies.
+    programs: list[LocalProgram]
+    # Whether the run is paused.
+    paused: bool
+    # How many ticks run in a second, at most. 0 is as fast as it goes.
+    speed: int
+    # The tick at which the run pauses. Left out when it has none, or when it was reached.
+    until: int | None = None
+    # The company whose program the city waits for now.
+    waiting_for: str | None = None
+
+
+# LocalProgram is a shape of the API. One program of a local run, as its page shows it.
+@dataclass(frozen=True, kw_only=True)
+class LocalProgram:
+    # Its company.
+    company: str
+    # What the program is called, such as main.py.
+    name: str
+    # starting: it has not come yet. here: it is connected. away: it was here, and is gone.
+    # One of: starting, here, away.
+    state: Literal["starting", "here", "away"]
+
+
+# RunControl is a shape of the API. What the page of a local run sends when the player presses a button. A field that is left out changes nothing.
+@dataclass(frozen=True, kw_only=True)
+class RunControl:
+    # Pause the run, or go on.
+    paused: bool | None = None
+    # How many ticks run in a second, at most, up to 1000. 0 is as fast as it goes.
+    speed: int | None = None
+    # Run exactly one tick, and be paused after it.
+    step: bool | None = None
+
+
+# Runners is a shape of the API. The runners this server gives to players, one for each kind of machine. Anybody may ask for them.
+@dataclass(frozen=True, kw_only=True)
+class Runners:
+    # The version of the rules in them, which is that of the server.
+    rules: int
+    # The commit of the game they were built from. Two runners with the same rules can still differ.
+    commit: str
+    # The runners.
+    files: list[RunnerFile]
+
+
+# RunnerFile is a shape of the API. The runner for one kind of machine.
+@dataclass(frozen=True, kw_only=True)
+class RunnerFile:
+    # The system: darwin, which is macOS, linux or windows.
+    os: str
+    # The processor: amd64 or arm64.
+    arch: str
+    # Where it is downloaded, as a path on this server.
+    address: str
+    # How many bytes it has.
+    size: int
+    # The SHA-256 of the file, in hexadecimal. A download that has another one is not complete.
+    sha256: str
 
 
 # MyCar is a shape of the API. One of the company's own cars, in full.

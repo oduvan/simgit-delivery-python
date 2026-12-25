@@ -29,22 +29,33 @@ SOCKET_TYPES = {"hello", "ready", "event", "read", "command", "operation", "answ
 class FakeServer:
     """The server's side of one socket, driven by the test, message by message."""
 
-    def __init__(self, test: unittest.TestCase):
+    def __init__(self, test: unittest.TestCase, port: bool):
         self.test = test
         self.dir = tempfile.mkdtemp()
-        self.path = os.path.join(self.dir, "game.sock")
-        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.listener.bind(self.path)
-        self.listener.listen(1)
+        self.secret = b"s3cret\n" if port else b""
+        if port:
+            self.listener = socket.create_server(("127.0.0.1", 0))
+            self.path = f"tcp://127.0.0.1:{self.listener.getsockname()[1]}/s3cret"
+        else:
+            self.path = os.path.join(self.dir, "game.sock")
+            self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.listener.bind(self.path)
+            self.listener.listen(1)
         self.got: queue.Queue[dict] = queue.Queue()
         self.conn: socket.socket | None = None
         self.accepted = threading.Event()
         threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self) -> None:
-        self.conn, _ = self.listener.accept()
+        try:
+            self.conn, _ = self.listener.accept()
+        except OSError:
+            return  # the test is over, and nobody came
+        lines = self.conn.makefile("rb")
+        if self.secret:
+            self.test.assertEqual(lines.readline(), self.secret)
         self.accepted.set()
-        for line in self.conn.makefile("r", encoding="utf-8"):
+        for line in lines:
             self.got.put(json.loads(line))
 
     def send(self, message: dict) -> None:
@@ -70,9 +81,15 @@ class FakeServer:
 
 
 class CoreTest(unittest.TestCase):
+    """Over a Unix socket, as on the server. CoreOverAPortTest runs the same tests over a port."""
+
+    port = False
+
     def setUp(self) -> None:
+        if not self.port and not hasattr(socket, "AF_UNIX"):
+            self.skipTest("this machine has no Unix sockets")
         _core._program = _core._Program()  # every test starts with no handlers
-        self.server = FakeServer(self)
+        self.server = FakeServer(self, self.port)
         self.addCleanup(self.server.close)
         self.errors: list[BaseException] = []
 
@@ -409,13 +426,24 @@ class CoreTest(unittest.TestCase):
 
     def test_no_game_at_the_socket(self) -> None:
         import subprocess
-        env = dict(os.environ, DELIVERY_SOCKET=os.path.join(self.server.dir, "none.sock"), PYTHONPATH=os.path.join(os.path.dirname(__file__), ".."))
+        nobody = os.path.join(self.server.dir, "none.sock")
+        if self.port:
+            with socket.create_server(("127.0.0.1", 0)) as was:
+                nobody = f"tcp://127.0.0.1:{was.getsockname()[1]}/s3cret"
+        env = dict(os.environ, DELIVERY_SOCKET=nobody, PYTHONPATH=os.path.join(os.path.dirname(__file__), ".."))
         start = os.path.join(self.server.dir, "main.py")
         with open(start, "w") as f:
             f.write("import delivery\n")
         done = subprocess.run([sys.executable, "-m", "delivery", start], env=env, capture_output=True, text=True, timeout=5)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("no game answers", done.stderr)
+        self.assertNotIn("s3cret", done.stderr)
+
+
+class CoreOverAPortTest(CoreTest):
+    """The same tests over a port with a secret, as a local run gives it on Windows."""
+
+    port = True
 
 
 if __name__ == "__main__":
