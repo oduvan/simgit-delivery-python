@@ -349,7 +349,7 @@ class Changes:
     newest: int
 
 
-# LiveMessage is a shape of the API. One message on the live line of the city page: first a full picture, then one message for each tick.
+# LiveMessage is a shape of the API. One message on the live line of the city page: first a full picture, then one message for each tick, and one when the city goes to sleep.
 @dataclass(frozen=True, kw_only=True)
 class LiveMessage:
     # The full picture, in the first message.
@@ -358,6 +358,8 @@ class LiveMessage:
     me: Me | None = None
     # What changed in one tick.
     tick: TickChange | None = None
+    # True when the city sleeps: no tick comes until one of its players opens it or sends a command. The next tick says that it is awake again.
+    asleep: bool | None = None
 
 
 # Error is a shape of the API. The answer to a request that cannot be done, with the HTTP status that fits it. A refused command is not an error: it is a CommandAnswer.
