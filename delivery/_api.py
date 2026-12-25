@@ -37,8 +37,10 @@ class CanAnswer:
 class City:
     # The tick the city is at.
     tick: int
-    # The day the city is at.
+    # The day the city is at. A city starts in day 1.
     day: int
+    # How many ticks are left until this day ends.
+    day_ends_in: int
     # How many ticks a day has.
     ticks_in_day: int
     # What the city was set up with.
@@ -326,6 +328,10 @@ class SocketMessage:
 class TickChange:
     # The tick.
     tick: int
+    # The day the tick is in.
+    day: int
+    # How many ticks are left until that day ends.
+    day_ends_in: int
     # The events of the viewer's company in that tick.
     events: list[Event]
     # The cars whose position changed.
