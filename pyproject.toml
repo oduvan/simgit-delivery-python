@@ -1,0 +1,6 @@
+# What pip needs to install this library. packing/pack.py does the work, with Python's own library alone, so
+# that an install downloads nothing else.
+[build-system]
+requires = []
+build-backend = "pack"
+backend-path = ["packing"]

@@ -26,7 +26,20 @@ and send at any moment, and it always reads the city as it is now. One thread at
 game: a call from a second thread waits until the first call has its answer.
 
 On the game's server your program runs in a code container, and the game supplies this library
-itself. You install it on your own machine so that your editor knows the names.
+itself. You install it on your own machine so that your editor knows the names, and for a program that runs
+outside of the game.
+
+## Installing and updating
+
+```sh
+python -m pip install --force-reinstall https://github.com/oduvan/simgit-delivery-python/archive/master.zip
+```
+
+**The same line brings an old library up to date.** It downloads this repository and nothing else.
+
+When pip says that your Python is managed by something else, make an environment for your program first, in its
+folder: `python -m venv .venv`. Then type the line with the Python in it: `.venv/bin/python` in place of `python`, or
+`.venv\Scripts\python` on Windows. Most editors find this environment by themselves.
 
 ## A program outside of the game
 
@@ -66,6 +79,8 @@ can happen, because there the game supplies the library.
   It reads every name from the generated file, so a new command in the game needs no change
   here.
 - `delivery/outside.py` is the way to the game over HTTPS, for a program outside.
+
+- `packing/pack.py` makes the package that pip installs. Its version is `0.<version of the player API>`.
 
 It needs Python 3.10 or newer, and nothing but Python's standard library.
 
