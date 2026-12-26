@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import functools
 import inspect
 import json
 import os
@@ -21,6 +22,7 @@ import socket
 import sys
 import threading
 import traceback
+import typing
 from types import SimpleNamespace
 from typing import Any, Callable, NoReturn
 
@@ -33,6 +35,29 @@ class DeliveryError(Exception):
     def __init__(self, sentence: str, code: str | None = None):
         super().__init__(sentence)
         self.code = code
+
+
+# What the game sends, as the generated shapes ------------------------------------------
+
+
+@functools.lru_cache(maxsize=None)
+def _maker(hint: Any) -> Callable[[Any], Any]:
+    """The function that makes a value of a type of the generated file from JSON. A field that
+    was left out is None, and one the generated file does not know is passed over."""
+    if dataclasses.is_dataclass(hint):
+        fields = [(name, _maker(of)) for name, of in typing.get_type_hints(hint).items()]
+        return lambda value: hint(**{name: None if value.get(name) is None else make(value[name]) for name, make in fields})
+    if typing.get_origin(hint) is list:
+        one = _maker(typing.get_args(hint)[0])
+        return lambda value: [one(v) for v in value]
+    kinds = [k for k in typing.get_args(hint) if k is not type(None)]
+    if len(kinds) == 1 and type(None) in typing.get_args(hint):  # "Point | None"
+        return _maker(kinds[0])
+    return lambda value: value
+
+
+def _shaped(hint: Any, value: Any) -> Any:
+    return None if hint is None or value is None else _maker(hint)(value)
 
 
 # The socket ----------------------------------------------------------------------------
@@ -78,12 +103,14 @@ class _Line:
         self._sock = _dial(address)
         self._reader = self._sock.makefile("r", encoding="utf-8", newline="\n")
         self.over = False  # the game closed the socket
+        self._sending = threading.Lock()  # two threads must not mix their lines
 
     def send(self, message: dict[str, Any]) -> None:
         # allow_nan=False: NaN and infinity are not JSON, and the server could not read them.
         text = json.dumps(message, separators=(",", ":"), allow_nan=False) + "\n"
         try:
-            self._sock.sendall(text.encode())
+            with self._sending:
+                self._sock.sendall(text.encode())
         except OSError:
             self._end()
 
@@ -109,27 +136,57 @@ class _Line:
 
 
 class _Program:
-    """Everything of the one running program: its handlers, its socket, the events that came
-    while a handler waited for an answer, and the answers it read in this handler."""
+    """Everything of the one running program: its handlers, its socket, what came over it and
+    was not taken yet, and the answers it read in this handler."""
 
     def __init__(self) -> None:
         self.handlers: dict[str, tuple[Callable[[Any], Any], int | None]] = {}
         self.line: _Line | None = None
-        self.waiting: collections.deque[dict[str, Any]] = collections.deque()
         self.cache: dict[str, Any] = {}
+        self.handling: int | None = None  # the thread that runs a handler now
         self.next_id = 0
         # A sender's id must be unique within one company in one city, also across restarts
         # and across the company's repositories, so every run starts its ids with a random part.
         self.run_id = secrets.token_hex(6)
         self.hello: dict[str, Any] = {}
-        # One thread at a time talks to the server. Calls from another thread wait their turn.
+        # One thread at a time asks the server. Calls from another thread wait their turn.
         self.lock = threading.RLock()
+        # What came and was not taken yet. The thread that hands out events and a thread that
+        # asks may wait at the same moment. One of them reads the socket, for both.
+        self.came = threading.Condition()
+        self.reading = False
+        self.events: collections.deque[dict[str, Any]] = collections.deque()
+        self.answers: collections.deque[dict[str, Any]] = collections.deque()
 
     # -- asking the server --
 
+    def take(self, wanted: collections.deque[dict[str, Any]]) -> dict[str, Any]:
+        """Wait for the next message of one kind: self.events or self.answers. A message of the
+        other kind that comes meanwhile is kept for whoever wants it."""
+        assert self.line is not None
+        while True:
+            with self.came:
+                if wanted:
+                    return wanted.popleft()
+                if self.reading:
+                    self.came.wait()
+                    continue
+                self.reading = True
+            got: dict[str, Any] = {}
+            try:
+                got = self.line.receive()
+            finally:  # also when the game is over: the other thread then finds that out by itself
+                with self.came:
+                    self.reading = False
+                    if got.get("type") == "event":
+                        self.events.append(got)
+                    elif got.get("type") == "answer":
+                        self.answers.append(got)
+                    self.came.notify_all()
+
     def ask(self, message: dict[str, Any]) -> dict[str, Any]:
-        """Send a message and wait for its answer. An event that comes meanwhile is kept, and
-        handed out after the handler that waits ends: one handler at a time."""
+        """Send a message and wait for its answer. An event that comes meanwhile is handed out
+        after the handler that waits ends: one handler at a time."""
         if self.line is None:
             raise DeliveryError("the program is not connected to the game yet: send commands from a handler")
         with self.lock:
@@ -140,12 +197,7 @@ class _Program:
             except ValueError as e:
                 raise DeliveryError(f"the message cannot be written as JSON: {e}") from e
             while True:
-                got = self.line.receive()
-                if got.get("type") == "event":
-                    self.waiting.append(got)
-                    continue
-                if got.get("type") != "answer":
-                    continue
+                got = self.take(self.answers)
                 if got.get("id") == message["id"]:
                     return got
                 if got.get("id") is None and got.get("error"):
@@ -155,15 +207,21 @@ class _Program:
 
     def read(self, name: str) -> Any:
         """Read one piece of readable data. Within one handler the answer is kept, so reading
-        it twice costs one request; the next event starts with nothing kept."""
+        it twice costs one request; the next event starts with nothing kept. Outside of a
+        handler, as in a thread of the player's own, nothing is kept: nothing would ever say
+        that it is old."""
         if name not in _api.DATA:
             raise AttributeError(f"there is no readable data {name!r}")
-        if name not in self.cache:
-            answer = self.ask(_message(type="read", name=name))
-            if answer.get("error"):
-                raise DeliveryError(answer["error"], answer.get("code"))
-            self.cache[name] = answer.get("value")
-        return self.cache[name]
+        keep = self.handling == threading.get_ident()
+        if keep and name in self.cache:
+            return self.cache[name]
+        answer = self.ask(_message(type="read", name=name))
+        if answer.get("error"):
+            raise DeliveryError(answer["error"], answer.get("code"))
+        value = _shaped(_api.DATA_SHAPES[name], answer.get("value"))
+        if keep:
+            self.cache[name] = value
+        return value
 
     def operate(self, name: str, params: dict[str, Any]) -> Any:
         """Do an operation of the API and return its value."""
@@ -172,7 +230,7 @@ class _Program:
         answer = self.ask(_message(type="operation", name=name, params=params))
         if answer.get("error"):
             raise DeliveryError(answer["error"], answer.get("code"))
-        return answer.get("value")
+        return _shaped(_api.OPERATION_SHAPES.get(name), answer.get("value"))
 
     def command(self, name: str, params: dict[str, Any], depth: int = 2) -> Answer:
         """Send a command, with the file and line of the code that sent it."""
@@ -209,14 +267,16 @@ class _Program:
             events.append(sub)
         self.line.send(_message(type="ready", events=events))
         while True:
-            message = self.waiting.popleft() if self.waiting else self.line.receive()
-            if message.get("type") == "event":
-                self.handle(message)
+            self.handle(self.take(self.events))
 
     def handle(self, message: dict[str, Any]) -> None:
         """Call the handler of one event. A handler that fails does not stop the program: the
-        error is printed, and the next event is handled as usual."""
+        error is printed, and the next event is handled as usual. A handler that ends the
+        program, as with sys.exit, is not done with its event: a local run waits at this tick
+        for the next start."""
+        assert self.line is not None
         self.cache.clear()
+        self.handling = threading.get_ident()
         event = message.get("event") or {}
         handler = self.handlers.get(event.get("name", ""))
         try:
@@ -225,8 +285,8 @@ class _Program:
         except Exception:  # a player's handler may fail in any way
             traceback.print_exc(file=sys.stderr)
         finally:
-            assert self.line is not None
-            self.line.send(_message(type="done", number=message.get("number")))
+            self.handling = None
+        self.line.send(_message(type="done", number=message.get("number")))
 
 
 _program = _Program()
@@ -336,8 +396,7 @@ class _CommandMethod:
     def can(self, *args: Any, **kwargs: Any) -> Any:
         params = self._build(args, kwargs)
         params.pop("reason", None)
-        value = _program.operate("can", {"command": {"name": self._command, "params": params}})
-        return SimpleNamespace(**value)
+        return _program.operate("can", {"command": {"name": self._command, "params": params}})
 
 
 class _Thing:
@@ -346,18 +405,20 @@ class _Thing:
 
     _kind = ""
 
-    def __init__(self, fields: dict[str, Any]):
+    def __init__(self, fields: Any):
         self._fields = fields
 
     def __getattr__(self, name: str) -> Any:
-        if name in self._fields:
-            return self._fields[name]
+        if name.startswith("_"):  # Python asks for names of its own, also before _fields is there
+            raise AttributeError(name)
+        if hasattr(self._fields, name):
+            return getattr(self._fields, name)
         if f"{self._kind}.{name}" in _api.COMMANDS:
-            return _CommandMethod(self._kind, self._fields["id"], name)
+            return _CommandMethod(self._kind, self._fields.id, name)
         raise AttributeError(f"a {self._kind} has no {name!r}")
 
     def __repr__(self) -> str:
-        return f"<{self._kind} {self._fields.get('id')}>"
+        return f"<{self._kind} {self._fields.id}>"
 
 
 class Car(_Thing):
@@ -367,7 +428,7 @@ class Car(_Thing):
 class Cars:
     """The company's cars: walk them with for, or take one by its id with me.cars[id]."""
 
-    def __init__(self, cars: list[dict[str, Any]]):
+    def __init__(self, cars: list[_api.MyCar]):
         self._cars = [Car(c) for c in cars]
 
     def __iter__(self) -> Any:
@@ -383,27 +444,34 @@ class Cars:
         raise KeyError(f"the company has no car {car_id}")
 
 
+def _field(of: str, name: str) -> Any:
+    """What me.<name> and city.<name> are: readable data with this name, such as city.map, or a
+    field of me or city."""
+    if f"{of}.{name}" in _api.DATA:
+        return _program.read(f"{of}.{name}")
+    if name in {f.name for f in dataclasses.fields(_api.DATA_SHAPES[of])}:
+        return getattr(_program.read(of), name)
+    raise AttributeError(f"{of} has no {name!r}")
+
+
 class _Me:
     """The company's own data. me.cars reads the cars; every other field reads me."""
 
     @property
     def cars(self) -> Cars:
         # Read from me, so that the cars and the rest of me are of the same tick.
-        return Cars(_program.read("me")["cars"])
+        return Cars(_program.read("me").cars)
 
     def __getattr__(self, name: str) -> Any:
-        me = _program.read("me")
-        if name in me:
-            return me[name]
-        raise AttributeError(f"me has no {name!r}")
+        return _field("me", name)
 
 
 me = _Me()
 
 
 class _City:
-    """The city: city.tick and the other fields of the city, and the operations on the city,
-    such as city.route_length(a, b)."""
+    """The city: city.tick and the other fields of the city, city.map, and the operations on the
+    city, such as city.route_length(a, b)."""
 
     def __getattr__(self, name: str) -> Any:
         operation = f"city.{name}"
@@ -413,10 +481,7 @@ class _City:
             def call(*args: Any) -> Any:
                 return _program.operate(operation, {f: _id(a) for f, a in zip(fields, args)})
             return call
-        city = _program.read("city")
-        if name in city:
-            return city[name]
-        raise AttributeError(f"the city has no {name!r}")
+        return _field("city", name)
 
 
 city = _City()
@@ -428,7 +493,7 @@ class _Memory:
 
     def __getitem__(self, name: str) -> str:
         try:
-            return _program.operate("memory_read", {"name": name})["value"]
+            return _program.operate("memory_read", {"name": name}).value
         except DeliveryError as e:
             raise KeyError(name) from e
 
@@ -463,7 +528,7 @@ def cities() -> Any:
 
 
 def read(name: str) -> Any:
-    """Read any readable data by its name, such as map or positions."""
+    """Read any readable data by its name, such as city.map: read("city.map").roads."""
     return _program.read(name)
 
 

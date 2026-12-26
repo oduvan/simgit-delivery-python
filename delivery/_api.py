@@ -886,13 +886,9 @@ DATA_CITY = "city"
 # Its type is list[MyCar].
 DATA_ME_CARS = "me.cars"
 
-# The readable data "map". The map: nodes, roads, districts, items, businesses and the start place.
+# The readable data "city.map". The map: nodes, roads, districts, items, businesses and the start place.
 # Its type is Map.
-DATA_MAP = "map"
-
-# The readable data "positions". Every car's company and position.
-# Its type is list[Position].
-DATA_POSITIONS = "positions"
+DATA_CITY_MAP = "city.map"
 
 # The readable data "me". The company's own data: cash, cars and drivers.
 # Private: only the company it belongs to can read it.
@@ -932,8 +928,26 @@ COMMANDS = ("car.go_to", "car.halt", "car.refuel")
 OPERATIONS = ("city.route_length", "can", "memory_read", "memory_write", "memory_remove", "changes", "cities", "log")
 # The operations that uploaded code cannot use.
 OUTSIDE_OPERATIONS = ("changes",)
-DATA = ("city", "me.cars", "map", "positions", "me", "memory")
+DATA = ("city", "me.cars", "city.map", "me", "memory")
 CODES = ("not_yours", "unknown", "no_route", "wrong_place", "no_driver", "not_driving", "not_here")
+
+# The shape of each readable data.
+DATA_SHAPES: dict[str, Any] = {
+    "city": City,
+    "me.cars": list[MyCar],
+    "city.map": Map,
+    "me": Me,
+    "memory": list[MemoryValue],
+}
+
+# The shape of the answer of each operation that answers something.
+OPERATION_SHAPES: dict[str, Any] = {
+    "city.route_length": int,
+    "can": CanAnswer,
+    "memory_read": MemoryValue,
+    "changes": Changes,
+    "cities": list[CityEntry],
+}
 
 # The sentence a player reads for each refusal code.
 CODE_SENTENCES = {

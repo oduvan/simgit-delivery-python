@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from typing import Any
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -273,9 +274,10 @@ class CoreTest(unittest.TestCase):
         self.answer(log, value={})
         listed = self.server.receive()
         self.assertEqual((listed["type"], listed["name"]), ("operation", "cities"))
-        self.answer(listed, value=[{"id": "3"}])
+        self.answer(listed, value=[{"city": "3", "name": "Riverton"}])
         self.assertEqual(self.server.receive()["type"], "done")
-        self.assertEqual(got, ["north", "none", 150, 9, [{"id": "3"}]])
+        self.assertEqual(got[:4], ["north", "none", 150, 9])
+        self.assertEqual([(c.city, c.name) for c in got[4]], [("3", "Riverton")])
         self.assertEqual(self.errors, [])
 
     def test_ids_are_text_and_numbers_stay_numbers(self) -> None:
@@ -373,7 +375,7 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(ask["params"]["command"], {"name": "car.go_to", "params": {"car": "4", "place": "7"}})
         self.answer(ask, value={"accepted": True, "route_length": 120, "ticks": 4})
         self.assertEqual(self.server.receive()["type"], "done")
-        self.assertEqual(got[0]["ticks"] if isinstance(got[0], dict) else got[0].ticks, 4)
+        self.assertEqual(got[0].ticks, 4)
         with self.assertRaises(TypeError):
             delivery.can(print)
 
@@ -403,6 +405,83 @@ class CoreTest(unittest.TestCase):
         second = self.server.receive()
         self.answer(second, value={"cash": 1} if second["type"] == "read" else {})
         self.assertEqual(self.server.receive()["type"], "done")
+        self.assertEqual(self.errors, [])
+
+    def test_a_thread_asks_while_the_program_waits_for_events(self) -> None:
+        """The loop and a thread wait at the same moment, and each gets what is for it."""
+        events, asked = 200, 400
+        seen: list[str] = []
+        wrong: list[Any] = []
+        over = threading.Event()
+
+        @delivery.on.idle
+        def free(event):
+            seen.append(event.car)
+
+        def ask() -> None:
+            for n in range(asked):
+                far = _core._program.operate("city.route_length", {"a": "1", "b": str(n)})
+                if far != n:
+                    wrong.append((n, far))
+            over.set()
+
+        self.start()
+        threading.Thread(target=ask, daemon=True).start()
+        told, done, answered = 0, 0, 0
+        while done < events or answered < asked:
+            if told < events and told - done < 5:
+                told += 1
+                self.event(told, "idle", car=str(told))
+            message = self.server.receive()
+            if message["type"] == "done":
+                done += 1
+                self.assertEqual(message["number"], done)
+            else:
+                answered += 1
+                self.answer(message, value=int(message["params"]["b"]))
+        self.assertTrue(over.wait(3))
+        self.assertEqual(seen, [str(n + 1) for n in range(events)])
+        self.assertEqual((wrong, self.errors), ([], []))
+
+    def test_nothing_is_kept_outside_of_a_handler(self) -> None:
+        """A thread that looks again and again sees the city go on."""
+        got: list[int] = []
+        looked = threading.Event()
+
+        def look() -> None:
+            got.extend(delivery.city.tick for _ in range(3))
+            looked.set()
+
+        self.start()
+        threading.Thread(target=look, daemon=True).start()
+        for tick in (5, 6, 7):
+            self.answer(self.server.receive(), value={"tick": tick})
+        self.assertTrue(looked.wait(3))
+        self.assertEqual(got, [5, 6, 7])
+
+    def test_what_is_read_has_the_shape_of_the_api(self) -> None:
+        got: list[Any] = []
+
+        @delivery.on.idle
+        def free(event):
+            got.append(delivery.city.map.roads[0].length)
+            got.append(delivery.read("city.map").businesses[0].plot.min.x)
+            got.append([(car.place, car.road, car.fuel) for car in delivery.me.cars])
+            with self.assertRaisesRegex(AttributeError, "a car has no 'wheels'"):
+                delivery.me.cars[1].wheels
+            with self.assertRaisesRegex(AttributeError, "city has no 'mayor'"):
+                delivery.city.mayor
+
+        self.start()
+        self.event(1, "idle", car="1")
+        read = self.server.receive()
+        self.assertEqual((read["type"], read["name"]), ("read", "city.map"))
+        self.answer(read, value={"roads": [{"id": "1", "a": "1", "b": "2", "length": 150}],
+                                 "businesses": [{"id": "1", "plot": {"min": {"x": 12, "y": 3}}, "from_a_newer_game": 1}]})
+        # Without a place it is on a road: what was left out is None, and no mistake.
+        self.answer(self.server.receive(), value={"cars": [{"id": "1", "road": "4", "fuel": 9}]})
+        self.assertEqual(self.server.receive()["type"], "done")
+        self.assertEqual(got, [150, 12, [(None, "4", 9)]])
         self.assertEqual(self.errors, [])
 
     def test_the_start_file_runs_after_hello(self) -> None:
@@ -438,11 +517,11 @@ class CoreTest(unittest.TestCase):
 
     def test_the_game_ends_while_the_program_works(self) -> None:
         """The program ends in order wherever it is, also in code that catches every Exception."""
-        greedy = "while True:\n  try: delivery.read('map')\n  except Exception: pass\n"
+        greedy = "while True:\n  try: delivery.read('city.map')\n  except Exception: pass\n"
         for what, code in {
             "in the start file": greedy,
             "in a handler": "@delivery.on.idle\ndef free(event):\n " + greedy.replace("\n", "\n "),
-            "in a thread": "t = threading.Thread(target=lambda: delivery.read('map'))\nt.start()\nt.join()\n",
+            "in a thread": "t = threading.Thread(target=lambda: delivery.read('city.map'))\nt.start()\nt.join()\n",
         }.items():
             with self.subTest(what):
                 self.server = FakeServer(self, self.port)
@@ -462,6 +541,9 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(self.server.receive()["type"], "ready")
         self.event(1, "idle", car="1")
         self.assertEqual(child.wait(timeout=10), 3)
+        # It is not done with the event. A local run waits at this tick, so every run is the same.
+        with self.assertRaises(queue.Empty):
+            self.server.got.get(timeout=0.2)
 
     @unittest.skipIf(os.name == "nt", "Windows sends Ctrl-C to a whole console, not to one program")
     def test_ctrl_c_ends_the_program_without_a_traceback(self) -> None:
