@@ -260,6 +260,37 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(self.server.receive()["type"], "done")
         self.assertEqual(answers, [delivery.Answer(accepted=True, code="", command_id="12")])
 
+    def test_what_answers_an_event(self) -> None:
+        """Everything a handler sends names the event it was called for. What a thread of the player's own sends,
+        also while a handler works, names none."""
+        go = threading.Event()
+
+        def beside() -> None:
+            go.wait(5)
+            delivery.log("from a thread")
+
+        thread = threading.Thread(target=beside)
+        thread.start()
+
+        @delivery.on.idle
+        def free(event):
+            car = delivery.me.cars[event.car]
+            delivery.memory["plan"] = "north"
+            car.halt()
+            go.set()
+            thread.join(5)
+
+        self.start()
+        self.event(8, "idle", car="4")
+        self.answer(self.server.receive(), value={"cars": [{"id": "4"}]})
+        sent = []
+        for _ in range(3):
+            message = self.server.receive()
+            sent.append((message["name"], message.get("number")))
+            self.answer(message, accepted=True, command_id="1") if message["type"] == "command" else self.answer(message, value={})
+        self.assertEqual(sent, [("memory_write", 8), ("car.halt", 8), ("log", None)])
+        self.assertEqual(self.server.receive(), {"type": "done", "number": 8})
+
     def test_a_refused_command(self) -> None:
         answers: list[delivery.Answer] = []
 

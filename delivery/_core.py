@@ -157,6 +157,7 @@ class _Program:
         self.line: _Line | None = None
         self.cache: dict[str, Any] = {}
         self.handling: int | None = None  # the thread that runs a handler now
+        self.event: int | None = None  # and the number of its event
         self.next_id = 0
         # A sender's id must be unique within one company in one city, also across restarts
         # and across the company's repositories, so every run starts its ids with a random part.
@@ -254,15 +255,20 @@ class _Program:
         """Do an operation of the API and return its value."""
         if name not in _api.OPERATIONS:
             raise AttributeError(f"there is no operation {name!r}")
-        answer = self.ask(_message(type="operation", name=name, params=params))
+        answer = self.ask(_message(type="operation", name=name, params=params, number=self.answering()))
         if answer.get("error"):
             raise DeliveryError(answer["error"], answer.get("code"))
         return _shaped(_api.OPERATION_SHAPES.get(name), answer.get("value"))
 
+    def answering(self) -> int | None:
+        """The number of the event whose handler asks now, for the history of decisions. A thread of the player's
+        own, and the start file, answer no event."""
+        return self.event if self.handling == threading.get_ident() else None
+
     def command(self, name: str, params: dict[str, Any]) -> Answer:
         """Send a command, with the file and line of the code that sent it."""
         file, line = _caller()
-        answer = self.ask(_message(type="command", name=name, params=params, file=file, line=line))
+        answer = self.ask(_message(type="command", name=name, params=params, file=file, line=line, number=self.answering()))
         if answer.get("error"):
             raise DeliveryError(answer["error"], answer.get("code"))
         return Answer(accepted=bool(answer.get("accepted")), code=answer.get("code") or "",
@@ -304,6 +310,7 @@ class _Program:
         for the next start."""
         assert self.line is not None
         self.cache.clear()
+        self.event = message.get("number")
         self.handling = threading.get_ident()
         event = message.get("event") or {}
         name = event.get("name", "")
