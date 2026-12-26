@@ -496,7 +496,7 @@ class CoreTest(unittest.TestCase):
         @delivery.on.idle
         def free(event):
             got.append(delivery.city.map.roads[0].length)
-            got.append(delivery.read("city.map").businesses[0].plot.min.x)
+            got.append(delivery.read("city.map").start_places[0].plot.min.x)
             got.append([(car.place, car.road, car.fuel) for car in delivery.me.cars])
             with self.assertRaisesRegex(AttributeError, "a car has no 'wheels'"):
                 delivery.me.cars[1].wheels
@@ -508,12 +508,112 @@ class CoreTest(unittest.TestCase):
         read = self.server.receive()
         self.assertEqual((read["type"], read["name"]), ("read", "city.map"))
         self.answer(read, value={"roads": [{"id": "1", "a": "1", "b": "2", "length": 150}],
-                                 "businesses": [{"id": "1", "plot": {"min": {"x": 12, "y": 3}}, "from_a_newer_game": 1}]})
+                                 "start_places": [{"place": "1", "plot": {"min": {"x": 12, "y": 3}}, "from_a_newer_game": 1}]})
         # Without a place it is on a road: what was left out is None, and no mistake.
         self.answer(self.server.receive(), value={"cars": [{"id": "1", "road": "4", "fuel": 9}]})
         self.assertEqual(self.server.receive()["type"], "done")
         self.assertEqual(got, [150, 12, [(None, "4", 9)]])
         self.assertEqual(self.errors, [])
+
+    # Two cars. The first has taken two orders, and has a part of order 12 on board. The second is on a road.
+    CARS = {"cars": [
+        {"id": "1", "place": "5", "orders": ["12", "9"], "cargo": [
+            {"order": "12", "item": "1", "weight": 30}, {"order": "12", "item": "2", "weight": 5}, {"order": "9", "item": "2", "weight": 80}]},
+        {"id": "2", "road": "3", "route": ["7", "8"], "orders": [], "cargo": []}]}
+    ORDERS = [
+        {"id": "11", "shop": {"id": "4", "place": "44"}, "items": [{"item": "2", "weight": 10}], "weight": 10, "fee": 90, "can_be_taken": True},
+        {"id": "12", "shop": {"id": "3", "place": "33"}, "fee": 240, "taken_by": "1",
+         "items": [{"item": "1", "weight": 30}, {"item": "2", "weight": 20}, {"item": "3", "weight": 40}], "weight": 90}]
+
+    def test_orders_and_their_helpers(self) -> None:
+        got: dict[str, Any] = {}
+
+        @delivery.on.idle
+        def free(event):
+            from delivery import businesses, orders
+            car, second = delivery.me.cars["1"], delivery.me.cars["2"]
+            got["of the car"] = [(o.id, o.shop.place, o.fee) for o in car.orders]  # order 9 ran out since the car was read
+            got["has all"] = car.has_all(car.orders[0])
+            got["next"] = car.orders[0].next_storage(car).name
+            got["free"] = [o.id for o in orders if o.can_be_taken]
+            got["by id"] = (orders["11"].weight, orders[11].fee, len(orders), "11" in orders, "99" in orders, orders.get("99"), repr(orders["12"]))
+            got["of the second"] = second.orders
+            got["from a road"] = orders["11"].next_storage(second).place
+            got["the same"] = [o.id for o in delivery.city.orders]
+            got["businesses"] = [(b.id, b.name, b.stock[0].weight) for b in businesses]
+            with self.assertRaisesRegex(KeyError, "among the orders there is none with the id 99"):
+                orders["99"]
+            with self.assertRaisesRegex(AttributeError, "an order has no 'colour'"):
+                orders["11"].colour
+            with self.assertRaises(ImportError):
+                from delivery import companions  # noqa: F401
+
+        self.start()
+        self.event(1, "idle", car="1")
+        self.answer(self.server.receive(), value=self.CARS)
+        read = self.server.receive()
+        self.assertEqual((read["type"], read["name"]), ("read", "orders"))
+        self.answer(read, value=self.ORDERS)
+        ask = self.server.receive()
+        self.assertEqual((ask["name"], ask["params"]), ("city.nearest", {"place": "5", "kind": "storage", "items": ["2", "3"]}))
+        self.answer(ask, value={"id": "6", "kind": "storage", "name": "Storage North", "place": "21"})
+        ask = self.server.receive()
+        self.assertEqual((ask["name"], ask["params"]), ("city.nearest", {"place": "7", "kind": "storage", "items": ["2"]}))
+        self.answer(ask, value={"id": "7", "kind": "storage", "place": "22"})
+        read = self.server.receive()
+        self.assertEqual((read["type"], read["name"]), ("read", "businesses"))
+        self.answer(read, value=[{"id": "6", "name": "Storage North", "stock": [{"item": "1", "weight": 700}]}])
+        self.assertEqual(self.server.receive()["type"], "done")
+        self.assertEqual(self.errors, [])
+        self.assertEqual(got, {
+            "of the car": [("12", "33", 240)], "has all": False, "next": "Storage North", "free": ["11"],
+            "by id": (10, 90, 2, True, False, None, "<order 12>"), "of the second": [], "from a road": "22", "the same": ["11", "12"],
+            "businesses": [("6", "Storage North", 700)]})
+
+    def test_a_car_that_has_all(self) -> None:
+        got: list[Any] = []
+
+        @delivery.on.orders_changed
+        def changed(event):
+            car, small = delivery.me.cars["1"], delivery.orders["13"]
+            got.extend([event.added, event.gone, event.amount, car.has_all(small), small.next_storage(car)])
+            got.append(car.load(small).code)
+            car.deliver(small, reason="all on board")
+            delivery.city.nearest(car.place, kind="shop", items=(1, "2"))
+
+        self.assertEqual(self.start()["events"], [{"name": "orders_changed"}])
+        self.event(1, "orders_changed", added=["13"], taken=[], gone=[])
+        self.answer(self.server.receive(), value={"cars": [{"id": "1", "place": "5", "orders": ["13"], "cargo": [{"order": "13", "item": "2", "weight": 10}]}]})
+        self.answer(self.server.receive(), value=[{"id": "13", "items": [{"item": "2", "weight": 10}]}])
+        load = self.server.receive()
+        self.assertEqual((load["name"], load["params"]), ("car.load", {"car": "1", "order": "13"}))
+        self.answer(load, accepted=False, code="not_in_stock")
+        deliver = self.server.receive()
+        self.assertEqual((deliver["name"], deliver["params"]), ("car.deliver", {"car": "1", "order": "13", "reason": "all on board"}))
+        self.answer(deliver, accepted=True, command_id="4")
+        ask = self.server.receive()
+        self.assertEqual(ask["params"], {"place": "5", "kind": "shop", "items": ["1", "2"]})
+        self.answer(ask, value={"id": "3", "place": "33"})
+        self.assertEqual(self.server.receive()["type"], "done")
+        self.assertEqual(got, [["13"], [], None, True, None, "not_in_stock"])
+        self.assertEqual(self.errors, [])
+
+    def test_every_helper_is_there(self) -> None:
+        """The game names the helpers, and they are written by hand in the core."""
+        things = {"car": _core.Car, "order": _core.Order}
+        self.assertTrue(_api.HELPERS)
+        for helper in _api.HELPERS:
+            on, _, name = helper.partition(".")
+            self.assertTrue(callable(getattr(things[on], name, None)), f"the helper {helper} is missing")
+
+    def test_the_lists_of_the_city_can_be_imported(self) -> None:
+        self.assertIn("orders", _core.LISTED)
+        self.assertIn("businesses", _core.LISTED)
+        self.assertNotIn("memory", _core.LISTED)
+        here: dict[str, Any] = {}
+        exec("from delivery import *", here)
+        self.assertLessEqual({"orders", "businesses", "me", "on"}, set(here))
+        self.assertLessEqual({"orders", "me"}, set(dir(delivery)))
 
     def test_the_start_file_runs_after_hello(self) -> None:
         """python -m delivery connects and reads hello before the start file runs, so a start

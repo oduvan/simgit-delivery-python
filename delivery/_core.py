@@ -473,10 +473,13 @@ class _Params:
         self.names = [f.name for f in fields if f.name not in given]
         # A field of the kind id or text is text on the wire; a whole number stays a number.
         self._text = {f.name for f in fields if str(f.type).startswith("str")}
+        self._texts = {f.name for f in fields if str(f.type).startswith("list[str]")}
 
     def _value(self, name: str, value: Any) -> Any:
         if name in self._text and (isinstance(value, (int, str)) or hasattr(value, "id")):
             return _id(value)
+        if name in self._texts and not isinstance(value, str):
+            return [_id(v) for v in value]
         if isinstance(value, list):
             return [dataclasses.asdict(v) if dataclasses.is_dataclass(v) and not isinstance(v, type) else v for v in value]
         return value
@@ -527,14 +530,15 @@ class _CommandMethod:
 
 
 class _Thing:
-    """A thing the code reads, such as a car: its fields as attributes, and its commands as
-    methods."""
+    """A thing the code reads, such as a car or an order: its fields as attributes, and its commands
+    as methods."""
 
     _kind = ""
 
     def __init__(self, fields: Any, game: Game = _inside):
         self._fields = fields
         self._game = game
+        self._kind = self._kind or type(fields).__name__.lower()
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):  # Python asks for names of its own, also before _fields is there
@@ -543,33 +547,111 @@ class _Thing:
             return getattr(self._fields, name)
         if f"{self._kind}.{name}" in _api.COMMANDS:
             return _CommandMethod(self._game, self._kind, self._fields.id, name)
-        raise AttributeError(f"a {self._kind} has no {name!r}")
+        raise AttributeError(f"{'an' if self._kind[0] in 'aeiou' else 'a'} {self._kind} has no {name!r}")
 
     def __repr__(self) -> str:
         return f"<{self._kind} {self._fields.id}>"
 
 
+# The helpers stand in the two classes below. They only combine what the code can read, and ask the game
+# whenever a rule is needed. _api.HELPERS names them all.
+
+
 class Car(_Thing):
     _kind = "car"
 
+    @property
+    def orders(self) -> list[Order]:
+        """The orders the car has taken, in the order it took them."""
+        taken = self._fields.orders or []
+        there = {order.id: order for order in _listed(self._game, "orders")} if taken else {}
+        return [there[i] for i in taken if i in there]  # one may have run out of time since the car was read
 
-class Cars:
-    """The company's cars: walk them with for, or take one by its id with me.cars[id]."""
+    def has_all(self, order: Any) -> bool:
+        """Whether the car carries every item of the order."""
+        return bool(order.items) and not self._missing(order)
 
-    def __init__(self, cars: list[_api.MyCar], game: Game = _inside):
-        self._cars = [Car(c, game) for c in cars]
+    def _missing(self, order: Any) -> list[str]:
+        """The items of an order that the car still has to load."""
+        loaded = {goods.item: goods.weight for goods in self.cargo or [] if goods.order == order.id}
+        return [wanted.item for wanted in order.items or [] if loaded.get(wanted.item, 0) < wanted.weight]
+
+
+class Order(_Thing):
+    _kind = "order"
+
+    def next_storage(self, car: Car) -> _api.Business | None:
+        """The nearest storage, by route, that has an item the car still needs for this order. None when
+        the car needs no more."""
+        items = car._missing(self)
+        if not items:
+            return None
+        # A car on a road can turn off at the next place.
+        start = car.place or next(iter(car.route or []), None)
+        return _operation(self._game, "city.nearest")(start, "storage", items)
+
+
+_THINGS: dict[str, type[_Thing]] = {"MyCar": Car, "Order": Order}
+
+
+class Things:
+    """Many things, each with an id: walk them with for, count them with len, or take one by its id, such
+    as me.cars[id]. An id that is there can be asked for with in."""
+
+    def __init__(self, all_of_them: Callable[[], list[Any]], missing: str):
+        self._all = all_of_them
+        self._missing = missing
 
     def __iter__(self) -> Any:
-        return iter(self._cars)
+        return iter(self._all())
 
     def __len__(self) -> int:
-        return len(self._cars)
+        return len(self._all())
 
-    def __getitem__(self, car_id: Any) -> Car:
-        for car in self._cars:
-            if car.id == _id(car_id):
-                return car
-        raise KeyError(f"the company has no car {car_id}")
+    def __contains__(self, thing: Any) -> bool:
+        return self.get(thing) is not None
+
+    def __getitem__(self, thing: Any) -> Any:
+        found = self.get(thing)
+        if found is None:
+            raise KeyError(f"{self._missing} {_id(thing)}")
+        return found
+
+    def get(self, thing: Any, default: Any = None) -> Any:
+        """The thing with this id, or the default when there is none."""
+        return next((one for one in self._all() if one.id == _id(thing)), default)
+
+    def __repr__(self) -> str:
+        return repr(self._all())
+
+
+class Cars(Things):
+    """The company's cars."""
+
+    def __init__(self, cars: list[_api.MyCar], game: Game = _inside):
+        made = [Car(c, game) for c in cars]
+        super().__init__(lambda: made, "the company has no car")
+
+
+# The lists that belong to no company, such as orders. The names come from the generated file.
+LISTED = tuple(name for name, shape in _api.DATA_SHAPES.items()
+               if "." not in name and typing.get_origin(shape) is list and hasattr(typing.get_args(shape)[0], "__dataclass_fields__")
+               and "id" in typing.get_args(shape)[0].__dataclass_fields__)
+
+
+def _listed(game: Game, name: str) -> Things:
+    """What orders and businesses are. They are read whenever they are used, and within one handler they
+    are read once, like everything else."""
+    def read() -> list[Any]:
+        return [_THINGS.get(type(fields).__name__, _Thing)(fields, game) for fields in game.read(name)]
+    return Things(read, f"among the {name} there is none with the id")
+
+
+def listed(name: str) -> Things:
+    """orders, businesses and every other list of the city, by its name."""
+    if name not in LISTED:
+        raise AttributeError(f"delivery has no {name!r}")
+    return _listed(_inside, name)
 
 
 def _field(game: Game, of: str, name: str) -> Any:
@@ -603,8 +685,8 @@ me = _Me(_inside)
 
 
 class _City:
-    """The city: city.tick and the other fields of the city, city.map, and the operations on the
-    city, such as city.route_length(a, b)."""
+    """The city: city.tick and the other fields of the city, city.map, city.orders, city.businesses, and
+    the operations on the city, such as city.route_length(a, b)."""
 
     def __init__(self, game: Game):
         self._game = game
@@ -614,6 +696,8 @@ class _City:
             raise AttributeError(name)
         if f"city.{name}" in _api.OPERATIONS:
             return _operation(self._game, f"city.{name}")
+        if name in LISTED:
+            return _listed(self._game, name)
         return _field(self._game, "city", name)
 
 

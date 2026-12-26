@@ -4,21 +4,28 @@ Delivery is a programming game: you run a delivery company in a city, by code. T
 library your Python program imports to take part in the game.
 
 ```python
-from delivery import on, me
+from delivery import on, me, orders
 
 @on.idle
 def next_job(event):
     car = me.cars[event.car]
-    car.go_to("12", reason="the nearest storage")
+    for order in orders:
+        if order.can_be_taken and order.weight <= car.free_capacity:
+            car.go_to(order.next_storage(car).place, reason=f"order {order.id} pays {order.fee}")
+            break
 ```
 
 Your program gets only the events it has a handler for. Each event carries only its own data;
-read the rest when you need it, with `me`, `city`, `city.map`, `memory` and `read(name)`. What
+read the rest when you need it, with `me`, `orders`, `businesses`, `city`, `city.map`, `memory` and `read(name)`. What
 you read has the fields the API reference names, as attributes: `city.map.roads[0].length`. A
 field that the game left out, such as the place of a car that is on a road, is `None`. A car's commands
 are its methods, such as `car.go_to(place)` and `car.halt()`, and every command can take a
 `reason`, which the game shows in your history of decisions. `can(car.go_to, place)` asks what
 a command would do, without sending it.
+
+You walk `me.cars`, `orders` and `businesses` with `for`, and take one of them by its id: `orders["12"]`. Three helpers
+put together what you would read anyway: `car.orders` are the orders the car has taken, `car.has_all(order)` says whether
+all their goods are on board, and `order.next_storage(car)` is the nearest storage with something that is still missing.
 
 What you read stays the same while one handler runs, also after your own commands: the game
 applies commands at the next tick. Your program may start threads of its own. A thread may read
@@ -60,7 +67,7 @@ while True:
     tick = changed.tick
 ```
 
-`city.me`, `city.map`, `city.memory`, `city.can(car.go_to, place)` and a car's commands have the names
+`city.me`, `city.orders`, `city.businesses`, `city.map`, `city.memory`, `city.can(car.go_to, place)` and a car's commands have the names
 they have inside. Nothing that is read is kept: every read asks the game. When the server is away for a
 moment, the library asks again for a minute, and a command is never done twice.
 
