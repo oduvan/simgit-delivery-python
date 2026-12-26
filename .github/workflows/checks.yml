@@ -16,6 +16,7 @@ jobs:
     name: The tests of the core
     runs-on: ${{ matrix.system }}
     strategy:
+      fail-fast: false # a failure on one kind of machine must not hide one on another
       matrix:
         # A player's own machine can be any of these. Windows has no Unix sockets for Python, so
         # there the library talks to a local run over a port.

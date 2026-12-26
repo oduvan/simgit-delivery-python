@@ -646,6 +646,10 @@ class CoreTest(unittest.TestCase):
             with open(path, "w") as f:
                 f.write(text)
         child = self.child(code)
+        # A terminal takes whatever is printed. A pipe does not: on Windows it is full after 4 KB, and then
+        # the program waits. So what it prints is read from the beginning.
+        printed: queue.Queue[str] = queue.Queue()
+        threading.Thread(target=lambda: printed.put(child.communicate()[1]), daemon=True).start()
         got = self.server.receive()
         if got["type"] == "ready":
             self.event(5, "idle", car="1")
@@ -654,7 +658,7 @@ class CoreTest(unittest.TestCase):
         if not got.get("ends"):
             self.assertEqual(self.server.receive(), {"type": "done", "number": 5})
             self.server.close()
-        _, err = child.communicate(timeout=10)
+        err = printed.get(timeout=10)
         self.assertEqual(err.rstrip("\n"), got["error"], "the terminal shows the same")
         return got, err, child
 
