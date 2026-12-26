@@ -230,12 +230,13 @@ class OutsideTest(unittest.TestCase):
         city = self.connect()
         self.game.answers = [(200, {"newest": 12, "ticks": [
             {"tick": 11, "events": [{"name": "idle", "car": "1", "why": "arrived"}], "positions": []},
-            {"tick": 12, "events": [{"name": "fuel_below", "car": "2"}], "positions": []}]}), (200, {"newest": 12, "ticks": []})]
+            {"tick": 12, "events": [{"name": "fuel_below", "car": "2"}], "positions": []}]}), (200, {"newest": 12, "ticks": []}), (200, {"newest": 900, "ticks": []})]
         changed = city.changes(since="10")  # the memory gives text
         self.assertEqual((changed.tick, [(e.name, e.car, e.why) for e in changed.events], [t.tick for t in changed.ticks]),
                          (12, [("idle", "1", "arrived"), ("fuel_below", "2", None)], [11, 12]))
         self.assertEqual(city.changes(changed.tick), outside.Changed(tick=12, events=[], ticks=[]))
-        self.assertEqual(self.game.lines(), ["GET /api/cities/3/changes?since=10", "GET /api/cities/3/changes?since=12"])
+        self.assertEqual(city.changes(12, own=True), outside.Changed(tick=900, events=[], ticks=[]))
+        self.assertEqual(self.game.lines(), ["GET /api/cities/3/changes?since=10", "GET /api/cities/3/changes?since=12", "GET /api/cities/3/changes?since=12&own=true"])
 
     # -- when something goes wrong --
 

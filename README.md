@@ -75,6 +75,9 @@ while True:
     tick = changed.tick
 ```
 
+With `city.changes(since=tick, own=True)` it gets only the events that your company alone is told of, and waits for the next of them. A program that
+has no interest in the orders of others reads much less this way.
+
 `city.me`, `city.orders`, `city.businesses`, `city.map`, `city.memory`, `city.can(car.go_to, place)` and a car's commands have the names
 they have inside. Nothing that is read is kept: every read asks the game. When the server is away for a
 moment, the library asks again for a minute, and a command is never done twice.

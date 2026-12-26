@@ -94,10 +94,13 @@ class OutsideCity:
             return _core._operation(self._way, name)
         return getattr(self._city, name)
 
-    def changes(self, since: Any) -> Changed:
+    def changes(self, since: Any, own: bool = False) -> Changed:
         """What changed after a tick. When nothing did, the game waits up to 20 seconds for the next
-        tick. One answer has at most 100 ticks."""
-        got = self._way.changes(int(since))
+        tick. One answer has at most 100 ticks.
+
+        With own=True it is only the events that your company alone is told of. Then one answer looks
+        through up to 1000 ticks, and the game waits for the next such event."""
+        got = self._way.changes(int(since), own)
         return Changed(tick=got.newest, ticks=got.ticks, events=[event for tick in got.ticks for event in tick.events])
 
     def can(self, command: Any, *args: Any, **kwargs: Any) -> Any:
@@ -138,8 +141,8 @@ class _Outside:
         got = self.server.ask("POST", f"{self._path}/commands", {"name": name, "params": params})
         return Answer(accepted=bool(got.get("accepted")), code=got.get("code") or "", command_id=got.get("command_id"))
 
-    def changes(self, since: int) -> Any:
-        return _core._shaped(_api.Changes, self.server.ask("GET", f"{self._path}/changes?since={since}"))
+    def changes(self, since: int, own: bool) -> Any:
+        return _core._shaped(_api.Changes, self.server.ask("GET", f"{self._path}/changes?since={since}" + ("&own=true" if own else "")))
 
 
 def _cities(server: _Server, patient: bool = True) -> Any:
