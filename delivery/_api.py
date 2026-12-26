@@ -456,6 +456,15 @@ class NewKey:
     name: str
 
 
+# KeyOwner is a shape of the API. Whose access key a tool holds.
+@dataclass(frozen=True, kw_only=True)
+class KeyOwner:
+    # The name of the player's GitHub account.
+    login: str
+    # The name of the key.
+    name: str
+
+
 # AccessKey is a shape of the API. An access key as the website lists it. The key itself is shown once, when it is made, and never again.
 @dataclass(frozen=True, kw_only=True)
 class AccessKey:

@@ -11,7 +11,9 @@ import dataclasses
 import json
 import os
 import queue
+import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -99,7 +101,7 @@ class CoreTest(unittest.TestCase):
         def loop() -> None:
             try:
                 _core._program.run(self.server.path)
-            except (ConnectionError, OSError, ValueError):
+            except (SystemExit, OSError, ValueError):
                 pass
             except BaseException as e:  # noqa: BLE001 - shown to the test
                 self.errors.append(e)
@@ -410,7 +412,6 @@ class CoreTest(unittest.TestCase):
         with open(start, "w") as f:
             f.write("import delivery\nprint(delivery.me.cash)\n@delivery.on.idle\ndef free(event):\n    pass\n")
         env = dict(os.environ, DELIVERY_SOCKET=self.server.path, PYTHONPATH=os.path.join(os.path.dirname(__file__), ".."))
-        import subprocess
         child = subprocess.Popen([sys.executable, "-m", "delivery", start], env=env, stdout=subprocess.PIPE, text=True)
         self.addCleanup(child.kill)
         self.server.send({"type": "hello", "company": "1", "repository": "ana-k/cars", "city": "3", "tick": 0})
@@ -424,8 +425,53 @@ class CoreTest(unittest.TestCase):
         child.stdout.close()
         self.assertEqual(out.strip(), "77")
 
+    def child(self, code: str) -> "subprocess.Popen[str]":
+        """A program of its own, started as the game starts it, after hello."""
+        start = os.path.join(self.server.dir, "main.py")
+        with open(start, "w") as f:
+            f.write("import delivery, sys, threading\n" + code)
+        env = dict(os.environ, DELIVERY_SOCKET=self.server.path, PYTHONPATH=os.path.join(os.path.dirname(__file__), ".."))
+        child = subprocess.Popen([sys.executable, "-m", "delivery", start], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(child.kill)
+        self.server.send({"type": "hello", "company": "1", "repository": "ana-k/cars", "city": "3", "tick": 0})
+        return child
+
+    def test_the_game_ends_while_the_program_works(self) -> None:
+        """The program ends in order wherever it is, also in code that catches every Exception."""
+        greedy = "while True:\n  try: delivery.read('map')\n  except Exception: pass\n"
+        for what, code in {
+            "in the start file": greedy,
+            "in a handler": "@delivery.on.idle\ndef free(event):\n " + greedy.replace("\n", "\n "),
+            "in a thread": "t = threading.Thread(target=lambda: delivery.read('map'))\nt.start()\nt.join()\n",
+        }.items():
+            with self.subTest(what):
+                self.server = FakeServer(self, self.port)
+                self.addCleanup(self.server.close)
+                child = self.child(code)
+                message = self.server.receive()
+                if message["type"] == "ready":
+                    self.event(1, "idle", car="1")
+                    message = self.server.receive()
+                self.assertEqual(message["type"], "read")
+                self.server.close()
+                out, err = child.communicate(timeout=10)
+                self.assertEqual((child.returncode, out, err), (0, "", ""))
+
+    def test_a_handler_ends_the_program_itself(self) -> None:
+        child = self.child("@delivery.on.idle\ndef free(event):\n  sys.exit(3)\n")
+        self.assertEqual(self.server.receive()["type"], "ready")
+        self.event(1, "idle", car="1")
+        self.assertEqual(child.wait(timeout=10), 3)
+
+    @unittest.skipIf(os.name == "nt", "Windows sends Ctrl-C to a whole console, not to one program")
+    def test_ctrl_c_ends_the_program_without_a_traceback(self) -> None:
+        child = self.child("")
+        self.assertEqual(self.server.receive()["type"], "ready")
+        child.send_signal(signal.SIGINT)
+        _, err = child.communicate(timeout=10)
+        self.assertEqual((child.returncode, err), (130, ""))
+
     def test_no_game_at_the_socket(self) -> None:
-        import subprocess
         nobody = os.path.join(self.server.dir, "none.sock")
         if self.port:
             with socket.create_server(("127.0.0.1", 0)) as was:

@@ -22,7 +22,7 @@ import sys
 import threading
 import traceback
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Callable, NoReturn
 
 from . import _api
 
@@ -67,27 +67,42 @@ def _dial(address: str) -> socket.socket:
 
 
 class _Line:
-    """One line of JSON each way, over the socket the server or the runner gives."""
+    """One line of JSON each way, over the socket the server or the runner gives.
+
+    When the game has closed the socket, send and receive end the program in order, wherever it
+    is: they raise SystemExit, which is no Exception, so a handler that catches every Exception
+    does not go on with a game that is gone. It is not a class of its own, because Python is
+    silent about a thread that ends this way only for SystemExit itself."""
 
     def __init__(self, address: str):
         self._sock = _dial(address)
         self._reader = self._sock.makefile("r", encoding="utf-8", newline="\n")
-        self._writer = self._sock.makefile("w", encoding="utf-8", newline="\n")
+        self.over = False  # the game closed the socket
 
     def send(self, message: dict[str, Any]) -> None:
         # allow_nan=False: NaN and infinity are not JSON, and the server could not read them.
-        self._writer.write(json.dumps(message, separators=(",", ":"), allow_nan=False) + "\n")
-        self._writer.flush()
+        text = json.dumps(message, separators=(",", ":"), allow_nan=False) + "\n"
+        try:
+            self._sock.sendall(text.encode())
+        except OSError:
+            self._end()
 
     def receive(self) -> dict[str, Any]:
-        line = self._reader.readline()
-        if not line:
-            raise ConnectionError("the server closed the socket")
+        try:
+            line = self._reader.readline()
+        except OSError:
+            line = ""
+        if not line.endswith("\n"):
+            self._end()
         message = json.loads(line)
         unknown = set(message) - _SOCKET_FIELDS
         if unknown or message.get("type") is None:
             raise ConnectionError(f"the server sent a message the API description does not describe: {sorted(unknown)}")
         return message
+
+    def _end(self) -> NoReturn:
+        self.over = True
+        raise SystemExit(0) from None
 
 
 # The program ---------------------------------------------------------------------------
@@ -464,8 +479,9 @@ def run() -> None:
         connect()
     try:
         _program.serve()
-    except ConnectionError:
-        pass  # the server closed the socket: the program ends
+    except SystemExit:
+        if _program.line is None or not _program.line.over:
+            raise  # a handler ended the program itself
 
 
 def connect() -> None:
@@ -476,6 +492,7 @@ def connect() -> None:
         raise SystemExit("DELIVERY_SOCKET is not set: the code container or the runner sets it to the game's socket")
     try:
         _program.connect(address)
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, SystemExit) as e:
         shown = address.rpartition("/")[0] if address.startswith("tcp://") else address  # the secret stays out of the log
-        raise SystemExit(f"no game answers at {shown}: {e}") from e
+        why = "it closed the socket" if isinstance(e, SystemExit) else e
+        raise SystemExit(f"no game answers at {shown}: {why}") from e

@@ -18,4 +18,8 @@ def main() -> None:
     run()
 
 
-main()
+try:
+    main()
+except KeyboardInterrupt:
+    # Ctrl-C at a local run. It is no mistake of the program, so there is no traceback.
+    raise SystemExit(130) from None
