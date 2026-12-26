@@ -58,7 +58,7 @@ class Changed:
 
 
 def connect(city: Any = None) -> OutsideCity:
-    """Find a city, by its id or by its name, and check that the key is good for it. Without a name it is
+    """Find a city, by its id or by its name, and check that the player has a company there. Without a name it is
     the one in DELIVERY_CITY, or the one that "delivery use" chose."""
     address = _address(os.environ.get("DELIVERY_SERVER") or _DEFAULT_SERVER)
     kept = _kept(address)
@@ -70,7 +70,7 @@ def connect(city: Any = None) -> OutsideCity:
     if not name:
         raise DeliveryError('say which city: outside.connect("riverton"), or choose one with: delivery use <city>')
     way = _Outside(server, name if _digits(name) else _named(server, name))
-    way.read("city", patient=False)
+    way.read("me", patient=False)  # anybody may look at a city, and only a company can play
     return OutsideCity(way)
 
 

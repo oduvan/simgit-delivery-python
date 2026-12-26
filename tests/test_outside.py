@@ -80,6 +80,7 @@ def hang_up(handler) -> None:
 
 
 CITY = {"tick": 9, "day": 1}
+ME = {"company": "1", "cash": 500, "cars": []}
 
 
 class OutsideTest(unittest.TestCase):
@@ -94,7 +95,7 @@ class OutsideTest(unittest.TestCase):
             self.addCleanup(change.stop)
 
     def connect(self, city="3"):
-        self.game.answers.append((200, CITY))
+        self.game.answers.append((200, ME))
         found = outside.connect(city)
         self.game.asked.clear()
         return found
@@ -115,15 +116,15 @@ class OutsideTest(unittest.TestCase):
     # -- finding the city --
 
     def test_a_city_by_its_id_and_by_its_name(self) -> None:
-        self.game.answers = [(200, CITY)]
+        self.game.answers = [(200, ME)]
         self.assertEqual(repr(outside.connect(3)), f"<city 3 at {self.game.address}>")
-        self.assertEqual(self.game.lines(), ["GET /api/cities/3/data/city"])
+        self.assertEqual(self.game.lines(), ["GET /api/cities/3/data/me"])
         self.assertEqual(self.game.asked[0]["headers"]["Authorization"], "Bearer " + KEY)
         cities = [{"city": "3", "name": "My Test Town"}, {"city": "4", "name": "Riverton"}, {"city": "5", "name": "riverton!"}]
         self.game.asked.clear()
         self.game.answers = [(200, cities), (200, CITY), (200, cities), (200, cities)]
         outside.connect("my-test-town")
-        self.assertEqual(self.game.lines(), ["GET /api/cities", "GET /api/cities/3/data/city"])
+        self.assertEqual(self.game.lines(), ["GET /api/cities", "GET /api/cities/3/data/me"])
         self.fails("you have 2 cities with the name 'Riverton'. Say which one with its id: 4 or 5", lambda: outside.connect("Riverton"))
         self.fails("you have no city 'nowhere'", lambda: outside.connect("nowhere"))
 
