@@ -228,6 +228,9 @@ class _NoAnswer(Exception):
         self.perhaps = perhaps
 
 
+_UNKNOWN = ". Whether the game did it all the same is not known"
+
+
 class _Server:
     """One server of the game, with the key that belongs to it."""
 
@@ -235,7 +238,7 @@ class _Server:
         self.address = address
         self._url = urllib.parse.urlsplit(address)
         # The game reads from Delivery-Tool whether this library and it still fit together.
-        self._headers = {"Accept": "application/json", "User-Agent": "delivery-python", "Delivery-Tool": f"python {_api.API_VERSION} {_api.API_OLDEST}"}
+        self._headers = {"Accept": "application/json", "User-Agent": "delivery-python", "Delivery-Tool": f"python {_api.API_VERSION}"}
         if key:
             if self._url.scheme != "https" and not _own(self._url.hostname or ""):
                 raise DeliveryError(f"{address} is not https, and anybody on the way could read the access key. It was not sent")
@@ -259,18 +262,17 @@ class _Server:
         pause, perhaps = _PAUSE, False
         while True:
             try:
-                return self._once(method, path, text, headers)
+                return self._once(method, path, text, headers, perhaps)
             except _NoAnswer as e:
                 perhaps = perhaps or e.perhaps
                 begun = time.time() if begun is None else begun
                 if not patient or not 0 <= time.time() - begun + pause <= _AGAIN:
-                    unknown = ". Whether the game did it all the same is not known" if method == "POST" and perhaps else ""
-                    raise DeliveryError(f"{e}{unknown}") from None
+                    raise DeliveryError(f"{e}{_UNKNOWN if method == 'POST' and perhaps else ''}") from None
             time.sleep(pause)
             pause = min(2 * pause, _LONGEST_PAUSE)
 
-    def _once(self, method: str, path: str, text: bytes | None, headers: dict[str, str]) -> Any:
-        status, kind, data = self._send(method, path, text, headers)
+    def _once(self, method: str, path: str, text: bytes | None, headers: dict[str, str], perhaps: bool) -> Any:
+        status, kind, data, earlier = self._send(method, path, text, headers)
         try:
             if kind != "application/json":
                 raise ValueError
@@ -284,12 +286,19 @@ class _Server:
         said = answer if isinstance(answer, dict) else {}
         why = said.get("error") or f"{self.address} answered with the status {status} and no reason"
         if status >= 500 or status == 429:
-            raise _NoAnswer(why, status >= 500)
+            raise _NoAnswer(why, earlier or status >= 500)
         if status in (401, 403) and "Authorization" not in self._headers:
             why = f"there is no access key for {self.address}. Make one there in Settings, and type: delivery login"
+        if (perhaps or earlier) and method == "POST" and (status in (401, 403) or said.get("code") in ("tool_too_old", "tool_too_new")):
+            # The game says this before it looks at the sender's id. So it does not tell what became of the
+            # first try, whose answer got lost.
+            why += _UNKNOWN
         raise DeliveryError(why, said.get("code"))
 
-    def _send(self, method: str, path: str, text: bytes | None, headers: dict[str, str]) -> tuple[int, str, bytes]:
+    def _send(self, method: str, path: str, text: bytes | None, headers: dict[str, str]) -> tuple[int, str, bytes, bool]:
+        """Give back the status, the kind of data and the data. The last value says whether the request went out
+        once before, on a line that the server closed."""
+        earlier = False
         while True:
             line = getattr(self._mine, "line", None)
             used = line is not None
@@ -301,14 +310,15 @@ class _Server:
                 line.request(method, path, text, headers)
                 sent = True
                 answer = line.getresponse()
-                return answer.status, (answer.getheader("Content-Type") or "").partition(";")[0].strip().lower(), answer.read()
+                return answer.status, (answer.getheader("Content-Type") or "").partition(";")[0].strip().lower(), answer.read(), earlier
             except (OSError, http.client.HTTPException) as e:
                 self._mine.line = None
                 line.close()
+                earlier = earlier or sent
                 if used and not isinstance(e, TimeoutError):
                     continue  # the server had closed the line since the last request. A new line tells more
                 why = "nothing came for too long" if isinstance(e, (TimeoutError, socket.timeout)) else str(e) or type(e).__name__
-                raise _NoAnswer(f"{self.address} does not answer: {why}", sent) from None
+                raise _NoAnswer(f"{self.address} does not answer: {why}", earlier) from None
             except BaseException:  # such as Ctrl-C: half an answer must not be taken for the next one
                 self._mine.line = None
                 line.close()

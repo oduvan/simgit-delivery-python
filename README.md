@@ -38,15 +38,23 @@ outside of the game.
 
 ## Installing and updating
 
+In the folder of your program, on Linux and on a Mac:
+
 ```sh
-python -m pip install --force-reinstall https://github.com/oduvan/simgit-delivery-python/archive/master.zip
+python3 -m venv .venv
+.venv/bin/python -m pip install --force-reinstall https://github.com/oduvan/simgit-delivery-python/archive/master.zip
 ```
 
-**The same line brings an old library up to date.** It downloads this repository and nothing else.
+On Windows:
 
-When pip says that your Python is managed by something else, make an environment for your program first, in its
-folder: `python -m venv .venv`. Then type the line with the Python in it: `.venv/bin/python` in place of `python`, or
-`.venv\Scripts\python` on Windows. Most editors find this environment by themselves.
+```powershell
+py -m venv .venv
+.venv\Scripts\python -m pip install --force-reinstall https://github.com/oduvan/simgit-delivery-python/archive/master.zip
+```
+
+**The same lines bring an old library up to date.** The second one downloads this repository and nothing else. The first
+makes an environment for your program, the folder `.venv`. Most editors find it by themselves, and in a terminal you
+start your program with the Python in it: `.venv/bin/python my_program.py`.
 
 ## A program outside of the game
 
@@ -73,7 +81,8 @@ moment, the library asks again for a minute, and a command is never done twice.
 
 The game changes, and a library that was installed long ago may no longer fit. The game says so by itself:
 your program gets a `DeliveryError` with the code `tool_too_old`, whose sentence says how to update. The
-code `tool_too_new` means the opposite: the library is newer than the game. Inside the game neither
+code `tool_too_new` means the opposite: the library is newer than the game. The request did nothing. When the answer
+to an earlier try of the same command got lost, the error says that nobody knows whether the game did it. Inside the game neither
 can happen, because there the game supplies the library.
 
 ## How it is made
@@ -94,5 +103,5 @@ It needs Python 3.10 or newer, and nothing but Python's standard library.
 ## Tests
 
 ```sh
-python -m unittest discover -s tests
+python3 -m unittest discover -s tests
 ```

@@ -257,7 +257,21 @@ class OutsideTest(unittest.TestCase):
         self.game.answers = [(400, {"error": "update the library", "code": "tool_too_old"})] * 2
         self.assertEqual(self.fails("update the library", city.restart_code).code, "tool_too_old")
         self.assertEqual(self.fails("update the library", lambda: city.tick).code, "tool_too_old")
-        self.assertEqual([a["headers"]["Delivery-Tool"] for a in self.game.asked], [f"python {_api.API_VERSION} {_api.API_OLDEST}"] * 2)
+        self.assertEqual([a["headers"]["Delivery-Tool"] for a in self.game.asked], [f"python {_api.API_VERSION}"] * 2)
+
+    def test_a_no_after_a_lost_answer(self) -> None:
+        """The answer of a command got lost, and then the game is a newer one, or the key is not valid any more. What
+        became of the command is not known. Any other no is the answer to the command itself."""
+        city = self.connect()
+        for status, body, known in ((400, {"error": "update the library", "code": "tool_too_old"}, False), (403, {"error": "this key is no longer valid"}, False),
+                                    (409, {"error": "the car is broken", "code": "broken"}, True)):
+            for lost, sure in ((hang_up, known), ((429, {"error": "too many"}), True)):
+                with self.subTest(status=status, sure=sure):
+                    self.game.answers = [lost, (status, body)]
+                    said = self.fails(body["error"], lambda: city._way.command("car.halt", {}))
+                    self.assertEqual((said.code, str(said).endswith("Whether the game did it all the same is not known")), (body.get("code"), not sure))
+        self.game.answers = [hang_up, (400, {"error": "update the library", "code": "tool_too_old"})]
+        self.assertEqual(str(self.fails("update the library", lambda: city.tick)), "update the library")  # a question does nothing
 
     def test_a_lost_answer(self) -> None:
         """The same request goes out again, with the same sender's id, until the server is back."""
