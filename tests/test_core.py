@@ -783,6 +783,15 @@ class CoreTest(unittest.TestCase):
                 self.assertNotIn("in handle", got["error"])
                 self.assertEqual(child.returncode, 1 if ends else 0)
 
+    def test_a_program_that_is_not_started_ends_with_one_sentence(self) -> None:
+        child = self.child("@delivery.on.idle\ndef free(event):\n  pass\n")
+        ready = self.server.receive()
+        self.server.send({"type": "answer", "id": ready["id"], "error": "a program can ask for 100 events"})
+        want = "the game does not start this program: a program can ask for 100 events"
+        self.assertEqual(self.server.receive(), {"type": "error", "error": want, "ends": True})
+        self.assertEqual(child.communicate(timeout=10)[1].rstrip("\n"), want)
+        self.assertEqual(child.returncode, 1)
+
     def test_the_library_inside_the_folder_of_the_program(self) -> None:
         shutil.copytree(os.path.dirname(_core.__file__), os.path.join(self.server.dir, "delivery"))
         self.child("@delivery.on.idle\ndef free(event):\n  delivery.read('nothing')\n")

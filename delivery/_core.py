@@ -37,6 +37,10 @@ class DeliveryError(Exception):
         self.code = code
 
 
+class _NotStarted(DeliveryError):
+    """The game refused the program, for example because it asks for too many events."""
+
+
 def _whole(value: Any, what: str) -> int:
     """A whole number, as the game counts. Half of a tank is 20000.0 in Python, and that is one too."""
     if isinstance(value, float) and value.is_integer():
@@ -181,7 +185,7 @@ class _Program:
         while True:
             with self.came:
                 if self.refused:
-                    raise DeliveryError(f"the game does not start this program: {self.refused}")
+                    raise _NotStarted(f"the game does not start this program: {self.refused}")
                 if wanted:
                     return wanted.popleft()
                 if self.reading:
@@ -387,6 +391,8 @@ def _failure(error: BaseException) -> tuple[str, str | None, int | None]:
     happened. The text begins at the player's code and leaves out how the library called it. When
     nothing in it is known to be the player's, it is the whole text: more, never less."""
     file, line = None, None
+    if isinstance(error, _NotStarted):  # the sentence says it all, and no line of the player's is at fault
+        return str(error), None, None
     try:
         begin = step = error.__traceback__
         while step is not None:
