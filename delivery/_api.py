@@ -360,6 +360,8 @@ class LiveMessage:
     me: Me | None = None
     # What changed in one tick.
     tick: TickChange | None = None
+    # True when code_status() has news for the viewer's own company: a push, a start, a stop or an error.
+    code: bool | None = None
     # True when the city sleeps: no tick comes until one of its players opens it or sends a command. The next tick says that it is awake again.
     asleep: bool | None = None
     # In the first message of a local run: which run it is. A page that opens its line again names it, because another run may stand at the same address by then.
@@ -371,6 +373,8 @@ class LiveMessage:
 class Error:
     # A sentence that says what is wrong.
     error: str
+    # One of the refusal codes, when one fits, such as no_program.
+    code: str | None = None
 
 
 # CommandAnswer is a shape of the API. The answer to a command: accepted, with its command id, or refused, with its code.
@@ -418,6 +422,160 @@ class CityEntry:
     day: int
     # Whether the city sleeps.
     asleep: bool
+
+
+# ProgramStatus is a shape of the API. How the uploaded program of one repository does.
+@dataclass(frozen=True, kw_only=True)
+class ProgramStatus:
+    # The number of the repository on GitHub. It stays when the repository gets another name.
+    id: str
+    # Its name, such as ana-k/cars.
+    repository: str
+    # The language of its program.
+    # One of: python.
+    language: Literal["python"]
+    # Its main branch. A push to another branch does nothing. Left out until the game has looked at the repository.
+    branch: str | None = None
+    # Whether the repository was made from the starter.
+    starter: bool
+    # Why the game cannot read the repository any more, and what to do. The program runs on.
+    trouble: str | None = None
+    # empty: no version was accepted yet, so there is nothing to run. waiting: it starts as soon as it can, when its city is awake and the server has a place for it. running: it gets its events. crashed: it stopped by itself and starts again soon. broken: it stopped three times in a row or more.
+    # One of: empty, waiting, running, crashed, broken.
+    state: Literal["empty", "waiting", "running", "crashed", "broken"]
+    # The version that runs, or that starts next. The first commit the game saw is version 1, and each new one counts one up.
+    version: int | None = None
+    # The commit of that version.
+    commit: str | None = None
+    # The tick since which it runs.
+    since: int | None = None
+    # How many errors came since it runs.
+    errors_since: int
+    # How often it stopped by itself, in a row. After 300 ticks of running they are forgotten.
+    crashes: int
+    # The tick of the first of them.
+    first_crash: int | None = None
+    # The tick at which it starts again after a crash.
+    next_start: int | None = None
+    # Whether it waits because too many programs run on the server.
+    no_room: bool
+    # The newest push. Left out when nothing was pushed yet.
+    push: Push | None = None
+    # The newest errors, at most 50, also of earlier versions. The newest is first.
+    errors: list[ProgramError]
+
+
+# Push is a shape of the API. The newest commit of the main branch of a repository that the game has seen, and what became of it.
+@dataclass(frozen=True, kw_only=True)
+class Push:
+    # Its version.
+    version: int
+    # The commit.
+    commit: str
+    # When the game saw it, as an RFC 3339 time.
+    at: str
+    # empty: it has no start file, and the repository never had a program. checking: the game looks at it now. accepted: its code can run. refused: its code cannot run, and the last accepted version keeps running.
+    # One of: empty, checking, accepted, refused.
+    state: Literal["empty", "checking", "accepted", "refused"]
+    # For a refused push: the file with the mistake, when it is about one.
+    file: str | None = None
+    # For a refused push: the line, when it is known.
+    line: int | None = None
+    # For a refused push: what is wrong.
+    why: str | None = None
+
+
+# ProgramError is a shape of the API. Something that went wrong in a program. The same error again counts up, and the rest is of its newest time.
+@dataclass(frozen=True, kw_only=True)
+class ProgramError:
+    # The version of the program.
+    version: int
+    # The tick of the city when it happened.
+    tick: int
+    # How often it happened.
+    count: int
+    # The file of the player's code, when it is known.
+    file: str | None = None
+    # The line, when it is known.
+    line: int | None = None
+    # What went wrong, as the language prints it, or a sentence of the game.
+    text: str
+    # The event the program was handling, in words, when it was one.
+    during: str | None = None
+    # Whether the program ended with it.
+    ends: bool
+    # The last lines the program printed or logged just before, at most 20.
+    before: list[str]
+
+
+# CodeFile is a shape of the API. One file of code.
+@dataclass(frozen=True, kw_only=True)
+class CodeFile:
+    # Its name with its folders, from the top of the repository, such as main.py or roads/plan.py.
+    name: str
+    # What is in it.
+    text: str
+
+
+# CodeCheck is a shape of the API. Whether code would be accepted.
+@dataclass(frozen=True, kw_only=True)
+class CodeCheck:
+    # Whether a push of this code would be accepted.
+    accepted: bool
+    # The file with the mistake, when it is about one.
+    file: str | None = None
+    # The line, when it is known.
+    line: int | None = None
+    # What is wrong.
+    why: str | None = None
+
+
+# RepositoryList is a shape of the API. The repositories on GitHub that the player gave the game access to. Only a player signed in on the website gets it.
+@dataclass(frozen=True, kw_only=True)
+class RepositoryList:
+    # Whether repositories can be connected on this server.
+    available: bool
+    # The repositories of the player's own GitHub account, by name.
+    repositories: list[RepositoryEntry]
+    # The page of GitHub where the player gives access to more. Empty when repositories cannot be connected here.
+    access: str
+    # The page of GitHub where a repository is made from the starter. A page may add &name= with a name. Left out when this server knows no starter.
+    create: str | None = None
+    # The languages a program can be written in.
+    languages: list[Literal["python"]]
+    # How many repositories a company may have.
+    most: int
+
+
+# RepositoryEntry is a shape of the API. One repository of the player.
+@dataclass(frozen=True, kw_only=True)
+class RepositoryEntry:
+    # Its number on GitHub.
+    id: str
+    # Its name, such as ana-k/cars.
+    name: str
+    # Whether only the player sees it on GitHub.
+    private: bool
+    # What GitHub thinks it is mostly written in.
+    language: str | None = None
+    # Whether it runs a company already. One repository serves one company.
+    taken: bool
+    # The city of that company, when it is one of the player's.
+    city: str | None = None
+    # What that city is called.
+    city_name: str | None = None
+
+
+# ConnectRepository is a shape of the API. What the website sends to connect a repository to the player's company in a city.
+@dataclass(frozen=True, kw_only=True)
+class ConnectRepository:
+    # The number of the repository on GitHub.
+    repository: str
+    # The language of its program.
+    # One of: python.
+    language: Literal["python"]
+    # The repository of the company whose place it takes. That one is taken away in the same step.
+    instead: str | None = None
 
 
 # NewCity is a shape of the API. What the website sends to create a solo city. This is not a call of the player API: only a signed-in player can do it.
@@ -844,6 +1002,43 @@ class MemoryRemoveParams:
     name: str
 
 
+# The operation "code_status". How the company's uploaded programs do: one entry for each connected repository, in the order they were connected.
+# Uploaded code may not use it. The CLI, MCP, the UI and the extension may.
+# Its answer is list[ProgramStatus].
+OPERATION_CODE_STATUS = "code_status"
+
+
+# The parameters of the operation "code_status".
+@dataclass(frozen=True, kw_only=True)
+class CodeStatusParams:
+    pass
+
+
+# The operation "restart_code". Restart the program of one repository: its newest version that passed the check. The others keep running, and cars, cash and memory are not touched. Without any version there is nothing to start, which has the code no_program.
+# Uploaded code may not use it. The CLI, MCP, the UI and the extension may.
+OPERATION_RESTART_CODE = "restart_code"
+
+
+# The parameters of the operation "restart_code".
+@dataclass(frozen=True, kw_only=True)
+class RestartCodeParams:
+    # The repository, such as ana-k/cars. It can be left out when the company has only one.
+    repository: str | None = None
+
+
+# The operation "check_code". Ask whether this code would be accepted, without pushing it. Nothing is kept, and nothing runs. The whole request may have 1 MB.
+# Uploaded code may not use it. The CLI, MCP, the UI and the extension may.
+# Its answer is CodeCheck.
+OPERATION_CHECK_CODE = "check_code"
+
+
+# The parameters of the operation "check_code".
+@dataclass(frozen=True, kw_only=True)
+class CheckCodeParams:
+    # Every file of the code.
+    files: list[CodeFile]
+
+
 # The operation "changes". Get the events and the changed data since a tick. When nothing is newer, the server waits up to 20 seconds for the next tick. At most 100 ticks come in one answer.
 # Uploaded code may not use it. The CLI, MCP, the UI and the extension may.
 # Its answer is Changes.
@@ -899,7 +1094,7 @@ DATA_CITY_MAP = "city.map"
 # Its type is Me.
 DATA_ME = "me"
 
-# The readable data "memory". The company's memory: each value, with who wrote it last and at which tick.
+# The readable data "memory". The company's memory: each value, with who wrote it last and at which tick. A memory of more than 4 MB can only be read value by value.
 # Private: only the company it belongs to can read it.
 # Its type is list[MemoryValue].
 DATA_MEMORY = "memory"
@@ -925,15 +1120,18 @@ CODE_NOT_DRIVING = "not_driving"
 # The refusal code "not_here". A player reads: This cannot be done from here: the operation is for programs outside, or for code alone.
 CODE_NOT_HERE = "not_here"
 
+# The refusal code "no_program". A player reads: The repository has no version that passed the check, so there is no program to start.
+CODE_NO_PROGRAM = "no_program"
+
 
 # Every name of each kind.
 EVENTS = ("idle", "command_failed", "started", "fuel_below")
 COMMANDS = ("car.go_to", "car.halt", "car.refuel")
-OPERATIONS = ("city.route_length", "can", "memory_read", "memory_write", "memory_remove", "changes", "cities", "log")
+OPERATIONS = ("city.route_length", "can", "memory_read", "memory_write", "memory_remove", "code_status", "restart_code", "check_code", "changes", "cities", "log")
 # The operations that uploaded code cannot use.
-OUTSIDE_OPERATIONS = ("changes",)
+OUTSIDE_OPERATIONS = ("code_status", "restart_code", "check_code", "changes")
 DATA = ("city", "me.cars", "city.map", "me", "memory")
-CODES = ("not_yours", "unknown", "no_route", "wrong_place", "no_driver", "not_driving", "not_here")
+CODES = ("not_yours", "unknown", "no_route", "wrong_place", "no_driver", "not_driving", "not_here", "no_program")
 
 # The shape of each readable data.
 DATA_SHAPES: dict[str, Any] = {
@@ -949,6 +1147,8 @@ OPERATION_SHAPES: dict[str, Any] = {
     "city.route_length": int,
     "can": CanAnswer,
     "memory_read": MemoryValue,
+    "code_status": list[ProgramStatus],
+    "check_code": CodeCheck,
     "changes": Changes,
     "cities": list[CityEntry],
 }
@@ -962,4 +1162,5 @@ CODE_SENTENCES = {
     "no_driver": "The car has no driver assigned.",
     "not_driving": "The car is not driving, so it cannot halt.",
     "not_here": "This cannot be done from here: the operation is for programs outside, or for code alone.",
+    "no_program": "The repository has no version that passed the check, so there is no program to start.",
 }
