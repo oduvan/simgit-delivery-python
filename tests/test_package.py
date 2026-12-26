@@ -1,4 +1,4 @@
-"""The library as a package: installed with the line of the README, as a player installs it."""
+"""The library as a package: installed with the lines of the README, as a player installs it."""
 
 import base64
 import csv
@@ -23,10 +23,13 @@ sys.path.insert(0, str(ROOT))
 from delivery import _api  # noqa: E402
 
 
-def line_of_the_readme():
-    lines = re.findall(r"^python (-m pip install .*https://github\.com/\S+)$", (ROOT / "README.md").read_text(encoding="utf-8"), re.MULTILINE)
-    assert len(lines) == 1, lines
-    return shlex.split(lines[0])
+def lines_of_the_readme():
+    """The two lines for this system: one makes an environment, and one installs the library into it."""
+    kind = "powershell" if os.name == "nt" else "sh"
+    found = re.findall(rf"^```{kind}\n(\S+) -m venv (\S+)\n(\S+) (-m pip install .*https://github\.com/\S+)\n```$", (ROOT / "README.md").read_text(encoding="utf-8"), re.MULTILINE)
+    assert len(found) == 1 and found[0][0] == ("py" if os.name == "nt" else "python3"), found
+    _, environment, python, install = found[0]
+    return environment, python, shlex.split(install)
 
 
 class ThePackage(unittest.TestCase):
@@ -53,8 +56,9 @@ class TheInstalledLibrary(unittest.TestCase):
     def setUpClass(cls):
         cls.folder = pathlib.Path(tempfile.mkdtemp())
         cls.addClassCleanup(shutil.rmtree, cls.folder, ignore_errors=True)
-        subprocess.run([sys.executable, "-m", "venv", cls.folder / "env"], check=True)
-        cls.python = next(p for p in (cls.folder / "env/bin/python", cls.folder / "env/Scripts/python.exe") if p.exists())
+        cls.environment, python, cls.typed = lines_of_the_readme()
+        subprocess.run([sys.executable, "-m", "venv", cls.folder / cls.environment], check=True)
+        cls.python = cls.folder / python
         # GitHub, made up: it packs what is in the folder "source" now, in a folder of its own, as GitHub does.
         cls.source = cls.folder / "source"
         shutil.copytree(ROOT, cls.source, ignore=shutil.ignore_patterns(".git", "__pycache__"))
@@ -88,12 +92,12 @@ class TheInstalledLibrary(unittest.TestCase):
         return done.stdout.strip()
 
     def install(self):
-        self.run_there(*[word.replace("https://github.com", self.github) for word in line_of_the_readme()])
+        self.run_there(*[word.replace("https://github.com", self.github) for word in self.typed])
 
-    def test_the_line_installs_it_and_brings_it_up_to_date(self):
+    def test_the_lines_install_it_and_bring_it_up_to_date(self):
         self.install()
         where = pathlib.Path(self.run_there("-c", "import delivery; print(delivery.__file__)")).resolve()
-        self.assertIn((self.folder / "env").resolve(), where.parents)
+        self.assertIn((self.folder / self.environment).resolve(), where.parents)
         self.assertEqual({p.name for p in where.parent.glob("*.py")}, {p.name for p in (ROOT / "delivery").glob("*.py")})
         self.assertEqual(self.run_there("-c", "import importlib.metadata as m; print(m.version('simgit-delivery'))"), f"0.{_api.API_VERSION}")
         self.assertIn("No broken requirements", self.run_there("-m", "pip", "check"))
