@@ -432,8 +432,8 @@ class ProgramStatus:
     # Its name, such as ana-k/cars.
     repository: str
     # The language of its program.
-    # One of: python.
-    language: Literal["python"]
+    # One of: python, go.
+    language: Literal["python", "go"]
     # Its main branch. A push to another branch does nothing. Left out until the game has looked at the repository.
     branch: str | None = None
     # Whether the repository was made from the starter.
@@ -511,7 +511,7 @@ class ProgramError:
 # CodeFile is a shape of the API. One file of code.
 @dataclass(frozen=True, kw_only=True)
 class CodeFile:
-    # Its name with its folders, from the top of the repository, such as main.py or roads/plan.py.
+    # Its name with its folders, from the top of the repository, such as main.py or roads/plan.go.
     name: str
     # What is in it.
     text: str
@@ -539,12 +539,22 @@ class RepositoryList:
     repositories: list[RepositoryEntry]
     # The page of GitHub where the player gives access to more. Empty when repositories cannot be connected here.
     access: str
-    # The page of GitHub where a repository is made from the starter. A page may add &name= with a name. Left out when this server knows no starter.
-    create: str | None = None
+    # Where a repository is made from a starter, at most one for each language. Empty when this server knows no starter.
+    starters: list[Starter]
     # The languages a program can be written in.
-    languages: list[Literal["python"]]
+    languages: list[Literal["python", "go"]]
     # How many repositories a company may have.
     most: int
+
+
+# Starter is a shape of the API. The starter of one language.
+@dataclass(frozen=True, kw_only=True)
+class Starter:
+    # The language.
+    # One of: python, go.
+    language: Literal["python", "go"]
+    # The page of GitHub where a repository is made from it. A page may add &name= with a name.
+    create: str
 
 
 # RepositoryEntry is a shape of the API. One repository of the player.
@@ -572,8 +582,8 @@ class ConnectRepository:
     # The number of the repository on GitHub.
     repository: str
     # The language of its program.
-    # One of: python.
-    language: Literal["python"]
+    # One of: python, go.
+    language: Literal["python", "go"]
     # The repository of the company whose place it takes. That one is taken away in the same step.
     instead: str | None = None
 
@@ -688,6 +698,8 @@ class RunnerMessage:
     programs: list[RunnerLine] | None = None
     # ready: the folder with the Python client library that fits this runner. It belongs into PYTHONPATH.
     python: str | None = None
+    # ready: the folder with the Go client library that fits this runner. The go.mod of a build puts it in the place of the library's own module.
+    go: str | None = None
     # program, event, command, log and program_error: the company of the program.
     company: str | None = None
     # Every type but ready and error: the tick the city is at.
@@ -1037,6 +1049,9 @@ OPERATION_CHECK_CODE = "check_code"
 class CheckCodeParams:
     # Every file of the code.
     files: list[CodeFile]
+    # The language of the program. Left out, it is the one whose start file is there: main.py or main.go.
+    # One of: python, go.
+    language: Literal["python", "go"] | None = None
 
 
 # The operation "changes". Get the events and the changed data since a tick. When nothing is newer, the server waits up to 20 seconds for the next tick. At most 100 ticks come in one answer.
