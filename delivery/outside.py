@@ -234,7 +234,8 @@ class _Server:
     def __init__(self, address: str, key: str):
         self.address = address
         self._url = urllib.parse.urlsplit(address)
-        self._headers = {"Accept": "application/json", "User-Agent": "delivery-python"}
+        # The game reads from Delivery-Tool whether this library and it still fit together.
+        self._headers = {"Accept": "application/json", "User-Agent": "delivery-python", "Delivery-Tool": f"python {_api.API_VERSION} {_api.API_OLDEST}"}
         if key:
             if self._url.scheme != "https" and not _own(self._url.hostname or ""):
                 raise DeliveryError(f"{address} is not https, and anybody on the way could read the access key. It was not sent")

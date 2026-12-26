@@ -51,6 +51,11 @@ while True:
 they have inside. Nothing that is read is kept: every read asks the game. When the server is away for a
 moment, the library asks again for a minute, and a command is never done twice.
 
+The game changes, and a library that was installed long ago may no longer fit. The game says so by itself:
+your program gets a `DeliveryError` with the code `tool_too_old`, whose sentence says how to update. The
+code `tool_too_new` means the opposite: the library is newer than the game. Inside the game neither
+can happen, because there the game supplies the library.
+
 ## How it is made
 
 - `delivery/_api.py` holds every name and shape of the player API. It is **generated** from

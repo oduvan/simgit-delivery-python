@@ -17,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 import delivery
-from delivery import outside
+from delivery import _api, outside
 
 KEY = "dlv_a-key-that-nobody-may-see"
 
@@ -247,6 +247,17 @@ class OutsideTest(unittest.TestCase):
         self.fails("answered with the status 400 and no reason", lambda: city.tick)
         self.fails("cannot be sent to the game", lambda: city.me and outside._Outside(city._way.server, "3").command("car.refuel", {"amount": float("nan")}))
         self.assertEqual(len(self.game.asked), 3)  # none of them goes out again
+
+    def test_a_library_that_does_not_fit(self) -> None:
+        """The library says who it is with every request, and tells what the game says about it at once."""
+        for code in ("tool_too_old", "tool_too_new"):
+            self.game.answers = [(400, {"error": "update the library", "code": code})]
+            self.assertEqual(self.fails("update the library", lambda: outside.connect("3")).code, code)
+        city = self.connect()
+        self.game.answers = [(400, {"error": "update the library", "code": "tool_too_old"})] * 2
+        self.assertEqual(self.fails("update the library", city.restart_code).code, "tool_too_old")
+        self.assertEqual(self.fails("update the library", lambda: city.tick).code, "tool_too_old")
+        self.assertEqual([a["headers"]["Delivery-Tool"] for a in self.game.asked], [f"python {_api.API_VERSION} {_api.API_OLDEST}"] * 2)
 
     def test_a_lost_answer(self) -> None:
         """The same request goes out again, with the same sender's id, until the server is back."""
