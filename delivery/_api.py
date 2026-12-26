@@ -360,6 +360,8 @@ class LiveMessage:
     tick: TickChange | None = None
     # True when the city sleeps: no tick comes until one of its players opens it or sends a command. The next tick says that it is awake again.
     asleep: bool | None = None
+    # In the first message of a local run: which run it is. A page that opens its line again names it, because another run may stand at the same address by then.
+    run: str | None = None
 
 
 # Error is a shape of the API. The answer to a request that cannot be done, with the HTTP status that fits it. A refused command is not an error: it is a CommandAnswer.
