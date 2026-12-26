@@ -141,6 +141,7 @@ class _Program:
 
     def __init__(self) -> None:
         self.handlers: dict[str, tuple[Callable[[Any], Any], int | None]] = {}
+        self.ready = False  # the game knows which events the program wants
         self.line: _Line | None = None
         self.cache: dict[str, Any] = {}
         self.handling: int | None = None  # the thread that runs a handler now
@@ -259,6 +260,7 @@ class _Program:
         """Say which events the handlers want, and hand out events until the server closes the
         socket."""
         assert self.line is not None
+        self.ready = True
         events = []
         for name, (_, limit) in self.handlers.items():
             sub: dict[str, Any] = {"name": name}
@@ -402,6 +404,8 @@ class _On:
             raise AttributeError(f"there is no event {name!r}")
 
         def subscribe(arg: Any) -> Any:
+            if _program.ready and name not in _program.handlers:
+                raise DeliveryError(f"a handler for the event {name} has to be there when the start file ends")
             if callable(arg):
                 _program.handlers[name] = (arg, None)
                 return arg
@@ -560,6 +564,8 @@ class _Memory:
         try:
             return _program.operate("memory_read", {"name": name}).value
         except DeliveryError as e:
+            if e.code != _api.CODE_UNKNOWN:
+                raise  # the game could not look, which does not mean that nothing is there
             raise KeyError(name) from e
 
     def __setitem__(self, name: str, value: Any) -> None:

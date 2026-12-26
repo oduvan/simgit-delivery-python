@@ -240,6 +240,29 @@ class CoreTest(unittest.TestCase):
             self.assertEqual(self.server.receive(), {"type": "done", "number": number})
         self.assertEqual(handled, [1, 1])
 
+    def test_a_handler_is_registered_in_the_start_file(self) -> None:
+        got = []
+
+        @delivery.on.idle
+        def free(event):
+            @delivery.on.idle  # another one for the same event is fine
+            def again(event):
+                got.append(event.car)
+
+            @delivery.on.started
+            def begun(event):
+                pass
+
+        self.start()
+        self.event(1, "idle", car="1")
+        error = self.server.receive()
+        self.assertEqual(error["type"], "error")
+        self.assertIn("a handler for the event started has to be there when the start file ends", error["error"])
+        self.assertEqual(self.server.receive()["type"], "done")
+        self.event(2, "idle", car="2")
+        self.assertEqual(self.server.receive()["type"], "done")
+        self.assertEqual(got, ["2"])
+
     def test_an_event_with_no_handler_is_done_at_once(self) -> None:
         self.start()
         self.event(1, "command_failed", command="3", code="not_driving")
@@ -253,6 +276,8 @@ class CoreTest(unittest.TestCase):
             delivery.memory["plan"] = "north"
             got.append(delivery.memory["plan"])
             got.append(delivery.memory.get("nothing", "none"))
+            with self.assertRaisesRegex(delivery.DeliveryError, "database"):
+                delivery.memory.get("plan", "none")
             got.append(delivery.city.route_length(1, 2))
             got.append(delivery.city.tick)
             delivery.log("hello")
@@ -266,7 +291,9 @@ class CoreTest(unittest.TestCase):
         read = self.server.receive()
         self.answer(read, value={"name": "plan", "value": "north", "written_by": "code:ana-k/cars", "tick": 9})
         missing = self.server.receive()
-        self.answer(missing, error="the memory has no value with that name")
+        self.answer(missing, error="the memory has no value with that name", code="unknown")
+        failed = self.server.receive()
+        self.answer(failed, error="the game cannot reach its database just now")
         route = self.server.receive()
         self.assertEqual((route["name"], route["params"]), ("city.route_length", {"a": "1", "b": "2"}))
         self.answer(route, value=150)

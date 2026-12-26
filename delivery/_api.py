@@ -1119,7 +1119,7 @@ DATA_MEMORY = "memory"
 # The refusal code "not_yours". A player reads: The car, driver or business does not belong to this company, or it does not control it.
 CODE_NOT_YOURS = "not_yours"
 
-# The refusal code "unknown". A player reads: No such car, order, place or offer.
+# The refusal code "unknown". A player reads: No such car, order, place or offer, or the memory has no value with that name.
 CODE_UNKNOWN = "unknown"
 
 # The refusal code "no_route". A player reads: No road leads there.
@@ -1173,7 +1173,7 @@ OPERATION_SHAPES: dict[str, Any] = {
 # The sentence a player reads for each refusal code.
 CODE_SENTENCES = {
     "not_yours": "The car, driver or business does not belong to this company, or it does not control it.",
-    "unknown": "No such car, order, place or offer.",
+    "unknown": "No such car, order, place or offer, or the memory has no value with that name.",
     "no_route": "No road leads there.",
     "wrong_place": "The car is not at the place this command needs.",
     "no_driver": "The car has no driver assigned.",
