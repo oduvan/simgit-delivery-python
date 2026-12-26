@@ -459,6 +459,8 @@ class ProgramStatus:
     next_start: int | None = None
     # Whether it waits because too many programs run on the server.
     no_room: bool
+    # Whether it waits because the server cannot start programs just now. That is no fault of its code, and the game tries again by itself.
+    away: bool
     # The newest push. Left out when nothing was pushed yet.
     push: Push | None = None
     # The newest errors, at most 50, also of earlier versions. The newest is first.
