@@ -517,10 +517,11 @@ class CoreTest(unittest.TestCase):
 
     # Two cars. The first has taken two orders, and has a part of order 12 on board. The second is on a road.
     CARS = {"cars": [
-        {"id": "1", "place": "5", "orders": ["12", "9"], "cargo": [
+        {"id": "1", "place": "5", "orders": ["12", "9", "10"], "cargo": [
             {"order": "12", "item": "1", "weight": 30}, {"order": "12", "item": "2", "weight": 5}, {"order": "9", "item": "2", "weight": 80}]},
         {"id": "2", "road": "3", "route": ["7", "8"], "orders": [], "cargo": []}]}
     ORDERS = [
+        {"id": "10", "shop": {"id": "4", "place": "44"}, "items": [{"item": "1", "weight": 10}], "weight": 10, "fee": 70, "taken_by": "1"},
         {"id": "11", "shop": {"id": "4", "place": "44"}, "items": [{"item": "2", "weight": 10}], "weight": 10, "fee": 90, "can_be_taken": True},
         {"id": "12", "shop": {"id": "3", "place": "33"}, "fee": 240, "taken_by": "1",
          "items": [{"item": "1", "weight": 30}, {"item": "2", "weight": 20}, {"item": "3", "weight": 40}], "weight": 90}]
@@ -532,7 +533,7 @@ class CoreTest(unittest.TestCase):
         def free(event):
             from delivery import businesses, orders
             car, second = delivery.me.cars["1"], delivery.me.cars["2"]
-            got["of the car"] = [(o.id, o.shop.place, o.fee) for o in car.orders]  # order 9 ran out since the car was read
+            got["of the car"] = [(o.id, o.shop.place, o.fee) for o in car.orders]  # in the order it took them; order 9 ran out since
             got["has all"] = car.has_all(car.orders[0])
             got["next"] = car.orders[0].next_storage(car).name
             got["free"] = [o.id for o in orders if o.can_be_taken]
@@ -566,8 +567,8 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(self.server.receive()["type"], "done")
         self.assertEqual(self.errors, [])
         self.assertEqual(got, {
-            "of the car": [("12", "33", 240)], "has all": False, "next": "Storage North", "free": ["11"],
-            "by id": (10, 90, 2, True, False, None, "<order 12>"), "of the second": [], "from a road": "22", "the same": ["11", "12"],
+            "of the car": [("12", "33", 240), ("10", "44", 70)], "has all": False, "next": "Storage North", "free": ["11"],
+            "by id": (10, 90, 3, True, False, None, "<order 12>"), "of the second": [], "from a road": "22", "the same": ["10", "11", "12"],
             "businesses": [("6", "Storage North", 700)]})
 
     def test_a_car_that_has_all(self) -> None:
