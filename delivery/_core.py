@@ -14,7 +14,6 @@ from __future__ import annotations
 import collections
 import dataclasses
 import functools
-import inspect
 import json
 import os
 import secrets
@@ -233,10 +232,10 @@ class _Program:
             raise DeliveryError(answer["error"], answer.get("code"))
         return _shaped(_api.OPERATION_SHAPES.get(name), answer.get("value"))
 
-    def command(self, name: str, params: dict[str, Any], depth: int = 2) -> Answer:
+    def command(self, name: str, params: dict[str, Any]) -> Answer:
         """Send a command, with the file and line of the code that sent it."""
-        caller = inspect.stack()[depth]
-        answer = self.ask(_message(type="command", name=name, params=params, file=_where(caller.filename), line=caller.lineno))
+        file, line = _caller()
+        answer = self.ask(_message(type="command", name=name, params=params, file=file, line=line))
         if answer.get("error"):
             raise DeliveryError(answer["error"], answer.get("code"))
         return Answer(accepted=bool(answer.get("accepted")), code=answer.get("code") or "",
@@ -308,6 +307,32 @@ class _Program:
 _program = _Program()
 
 
+class Game(typing.Protocol):
+    """One way to the game. What it cannot do at all is a DeliveryError."""
+
+    def read(self, name: str) -> Any: ...
+
+    def operate(self, name: str, params: dict[str, Any]) -> Any: ...
+
+    def command(self, name: str, params: dict[str, Any]) -> Answer: ...
+
+
+class _Inside:
+    """The way of a program inside of the game: the socket of the one running program."""
+
+    def read(self, name: str) -> Any:
+        return _program.read(name)
+
+    def operate(self, name: str, params: dict[str, Any]) -> Any:
+        return _program.operate(name, params)
+
+    def command(self, name: str, params: dict[str, Any]) -> Answer:
+        return _program.command(name, params)
+
+
+_inside = _Inside()
+
+
 # An error as the player reads it -------------------------------------------------------
 
 _LONGEST = 10_000  # characters of a text that is sent
@@ -372,6 +397,21 @@ def _where(filename: str) -> str:
     return os.path.basename(filename) if path.startswith("..") else path
 
 
+def _caller() -> tuple[str, int]:
+    """The place in the player's code that called the library. Without one, the first place outside
+    of the library."""
+    library = os.path.dirname(os.path.realpath(__file__))
+    frame, first = sys._getframe(1), None
+    while frame is not None:
+        filename = frame.f_code.co_filename
+        if _own(filename):
+            return _where(filename), frame.f_lineno
+        if first is None and os.path.dirname(os.path.realpath(filename)) != library:
+            first = _where(filename), frame.f_lineno
+        frame = frame.f_back
+    return first or ("", 0)
+
+
 def _id(value: Any) -> str:
     """An id as the API sends it: its number as text. A thing with an id may be passed too."""
     if hasattr(value, "id"):
@@ -421,51 +461,69 @@ class _On:
 on = _On()
 
 
-def _params_class(command: str) -> Any:
-    """The generated parameters of a command, by the naming of the generator: car.go_to has
-    CarGoToParams."""
-    camel = "".join(part.capitalize() for part in command.replace(".", "_").split("_"))
-    return getattr(_api, camel + "Params")
+class _Params:
+    """The parameters of a command or an operation, as a player gives them: by their place or by
+    their name."""
 
-
-class _CommandMethod:
-    """A command of a thing, as a method: car.go_to(place, reason=...). Its can(...) asks what
-    the command would do, without sending it."""
-
-    def __init__(self, thing: str, thing_id: str, name: str):
-        self._command = f"{thing}.{name}"
-        self._thing = thing
-        self._thing_id = thing_id
-        fields = dataclasses.fields(_params_class(self._command))
-        self._params = [f.name for f in fields if f.name not in (thing, "reason")]
+    def __init__(self, name: str, *given: str):
+        # The naming of the generator: car.go_to has CarGoToParams.
+        camel = "".join(part.capitalize() for part in name.replace(".", "_").split("_"))
+        fields = dataclasses.fields(getattr(_api, camel + "Params"))
+        self._of = name
+        self.names = [f.name for f in fields if f.name not in given]
         # A field of the kind id or text is text on the wire; a whole number stays a number.
         self._text = {f.name for f in fields if str(f.type).startswith("str")}
 
     def _value(self, name: str, value: Any) -> Any:
         if name in self._text and (isinstance(value, (int, str)) or hasattr(value, "id")):
             return _id(value)
+        if isinstance(value, list):
+            return [dataclasses.asdict(v) if dataclasses.is_dataclass(v) and not isinstance(v, type) else v for v in value]
         return value
 
-    def _build(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
-        if len(args) > len(self._params):
-            raise TypeError(f"{self._command} takes {len(self._params)} values: {', '.join(self._params) or 'none'}")
-        params: dict[str, Any] = {self._thing: self._thing_id}
-        for name, value in zip(self._params, args):
-            params[name] = self._value(name, value)
+    def build(self, args: tuple[Any, ...], kwargs: dict[str, Any], by_name: tuple[str, ...] = ()) -> dict[str, Any]:
+        """by_name are the ones that have no place."""
+        places = [n for n in self.names if n not in by_name]
+        if len(args) > len(places):
+            raise TypeError(f"{self._of} takes {len(places)} values: {', '.join(places) or 'none'}")
+        params = {name: self._value(name, value) for name, value in zip(places, args)}
         for name, value in kwargs.items():
-            if name not in self._params and name != "reason":
-                raise TypeError(f"{self._command} has no parameter {name!r}")
+            if name not in self.names:
+                raise TypeError(f"{self._of} has no parameter {name!r}")
             if value is not None:
                 params[name] = self._value(name, value)
         return params
 
+
+def _operation(game: Game, name: str) -> Callable[..., Any]:
+    """An operation as a function: city.route_length(a, b)."""
+    params = _Params(name)
+
+    def call(*args: Any, **kwargs: Any) -> Any:
+        return game.operate(name, params.build(args, kwargs))
+    return call
+
+
+class _CommandMethod:
+    """A command of a thing, as a method: car.go_to(place, reason=...). Its can(...) asks what
+    the command would do, without sending it."""
+
+    def __init__(self, game: Game, thing: str, thing_id: str, name: str):
+        self._game = game
+        self._command = f"{thing}.{name}"
+        self._thing = {thing: thing_id}
+        self._params = _Params(self._command, thing)
+
+    def _build(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
+        return self._thing | self._params.build(args, kwargs, by_name=("reason",))
+
     def __call__(self, *args: Any, **kwargs: Any) -> Answer:
-        return _program.command(self._command, self._build(args, kwargs))
+        return self._game.command(self._command, self._build(args, kwargs))
 
     def can(self, *args: Any, **kwargs: Any) -> Any:
         params = self._build(args, kwargs)
         params.pop("reason", None)
-        return _program.operate("can", {"command": {"name": self._command, "params": params}})
+        return self._game.operate("can", {"command": {"name": self._command, "params": params}})
 
 
 class _Thing:
@@ -474,8 +532,9 @@ class _Thing:
 
     _kind = ""
 
-    def __init__(self, fields: Any):
+    def __init__(self, fields: Any, game: Game = _inside):
         self._fields = fields
+        self._game = game
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):  # Python asks for names of its own, also before _fields is there
@@ -483,7 +542,7 @@ class _Thing:
         if hasattr(self._fields, name):
             return getattr(self._fields, name)
         if f"{self._kind}.{name}" in _api.COMMANDS:
-            return _CommandMethod(self._kind, self._fields.id, name)
+            return _CommandMethod(self._game, self._kind, self._fields.id, name)
         raise AttributeError(f"a {self._kind} has no {name!r}")
 
     def __repr__(self) -> str:
@@ -497,8 +556,8 @@ class Car(_Thing):
 class Cars:
     """The company's cars: walk them with for, or take one by its id with me.cars[id]."""
 
-    def __init__(self, cars: list[_api.MyCar]):
-        self._cars = [Car(c) for c in cars]
+    def __init__(self, cars: list[_api.MyCar], game: Game = _inside):
+        self._cars = [Car(c, game) for c in cars]
 
     def __iter__(self) -> Any:
         return iter(self._cars)
@@ -513,66 +572,74 @@ class Cars:
         raise KeyError(f"the company has no car {car_id}")
 
 
-def _field(of: str, name: str) -> Any:
+def _field(game: Game, of: str, name: str) -> Any:
     """What me.<name> and city.<name> are: readable data with this name, such as city.map, or a
     field of me or city."""
     if f"{of}.{name}" in _api.DATA:
-        return _program.read(f"{of}.{name}")
+        return game.read(f"{of}.{name}")
     if name in {f.name for f in dataclasses.fields(_api.DATA_SHAPES[of])}:
-        return getattr(_program.read(of), name)
+        return getattr(game.read(of), name)
     raise AttributeError(f"{of} has no {name!r}")
 
 
 class _Me:
     """The company's own data. me.cars reads the cars; every other field reads me."""
 
+    def __init__(self, game: Game):
+        self._game = game
+
     @property
     def cars(self) -> Cars:
         # Read from me, so that the cars and the rest of me are of the same tick.
-        return Cars(_program.read("me").cars)
+        return Cars(self._game.read("me").cars, self._game)
 
     def __getattr__(self, name: str) -> Any:
-        return _field("me", name)
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return _field(self._game, "me", name)
 
 
-me = _Me()
+me = _Me(_inside)
 
 
 class _City:
     """The city: city.tick and the other fields of the city, city.map, and the operations on the
     city, such as city.route_length(a, b)."""
 
+    def __init__(self, game: Game):
+        self._game = game
+
     def __getattr__(self, name: str) -> Any:
-        operation = f"city.{name}"
-        if operation in _api.OPERATIONS:
-            fields = [f.name for f in dataclasses.fields(_params_class(operation))]
-
-            def call(*args: Any) -> Any:
-                return _program.operate(operation, {f: _id(a) for f, a in zip(fields, args)})
-            return call
-        return _field("city", name)
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if f"city.{name}" in _api.OPERATIONS:
+            return _operation(self._game, f"city.{name}")
+        return _field(self._game, "city", name)
 
 
-city = _City()
+city = _City(_inside)
 
 
 class _Memory:
     """The company's memory, which lasts across restarts: memory["plan"] = "north". A value
     is text; anything else is written as its text."""
 
+    def __init__(self, game: Game):
+        self._game = game
+
     def __getitem__(self, name: str) -> str:
         try:
-            return _program.operate("memory_read", {"name": name}).value
+            return self._game.operate("memory_read", {"name": name}).value
         except DeliveryError as e:
             if e.code != _api.CODE_UNKNOWN:
                 raise  # the game could not look, which does not mean that nothing is there
             raise KeyError(name) from e
 
     def __setitem__(self, name: str, value: Any) -> None:
-        _program.operate("memory_write", {"name": name, "value": str(value)})
+        self._game.operate("memory_write", {"name": name, "value": str(value)})
 
     def __delitem__(self, name: str) -> None:
-        _program.operate("memory_remove", {"name": name})
+        self._game.operate("memory_remove", {"name": name})
 
     def get(self, name: str, default: Any = None) -> Any:
         try:
@@ -581,7 +648,7 @@ class _Memory:
             return default
 
 
-memory = _Memory()
+memory = _Memory(_inside)
 
 
 def can(command: _CommandMethod, *args: Any, **kwargs: Any) -> Any:

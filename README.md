@@ -28,6 +28,29 @@ game: a call from a second thread waits until the first call has its answer.
 On the game's server your program runs in a code container, and the game supplies this library
 itself. You install it on your own machine so that your editor knows the names.
 
+## A program outside of the game
+
+You do not have to upload your program. It can run on your own machine and control your company in a
+live city from there, with the access key that `delivery login` stored, or the one in `DELIVERY_KEY`.
+It can do the same, with one difference: no event is sent to it. It asks what changed.
+
+```python
+from delivery import outside
+
+city = outside.connect("riverton")
+tick = city.tick
+while True:
+    changed = city.changes(since=tick)  # waits a moment when nothing changed
+    for event in changed.events:
+        if event.name == "idle":
+            city.me.cars[event.car].go_to("12", reason="the nearest storage")
+    tick = changed.tick
+```
+
+`city.me`, `city.map`, `city.memory`, `city.can(car.go_to, place)` and a car's commands have the names
+they have inside. Nothing that is read is kept: every read asks the game. When the server is away for a
+moment, the library asks again for a minute, and a command is never done twice.
+
 ## How it is made
 
 - `delivery/_api.py` holds every name and shape of the player API. It is **generated** from
@@ -37,6 +60,7 @@ itself. You install it on your own machine so that your editor knows the names.
   events to handlers one at a time, reads that are kept while one handler runs, and commands.
   It reads every name from the generated file, so a new command in the game needs no change
   here.
+- `delivery/outside.py` is the way to the game over HTTPS, for a program outside.
 
 It needs Python 3.10 or newer, and nothing but Python's standard library.
 
