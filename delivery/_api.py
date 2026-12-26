@@ -285,8 +285,8 @@ class Subscription:
 @dataclass(frozen=True, kw_only=True)
 class SocketMessage:
     # Which message it is.
-    # One of: hello, ready, event, read, command, operation, answer, done.
-    type: Literal["hello", "ready", "event", "read", "command", "operation", "answer", "done"]
+    # One of: hello, ready, event, read, command, operation, answer, done, error.
+    type: Literal["hello", "ready", "event", "read", "command", "operation", "answer", "done", "error"]
     # hello: the company this socket belongs to.
     company: str | None = None
     # hello: the repository whose program this is.
@@ -297,7 +297,7 @@ class SocketMessage:
     tick: int | None = None
     # ready: the events the program subscribes to.
     events: list[Subscription] | None = None
-    # event and done: the number of the event, from 1 on this socket.
+    # event and done: the number of the event, from 1 on this socket. error: the event whose handler failed, when it was one.
     number: int | None = None
     # event: the event, with only its own data.
     event: Event | None = None
@@ -307,17 +307,19 @@ class SocketMessage:
     name: str | None = None
     # command and operation: the parameters. A command's reason is among them, as reason.
     params: Any | None = None
-    # command: the file of the code that sent it.
+    # command: the file of the code that sent it. error: the file of the player's code where it happened, when that is known.
     file: str | None = None
-    # command: the line of the code that sent it.
+    # command: the line of the code that sent it. error: the line where it happened.
     line: int | None = None
+    # error: true when the program ends with this error.
+    ends: bool | None = None
     # answer to a command: whether it was accepted.
     accepted: bool | None = None
     # answer to an accepted command: its command id.
     command_id: str | None = None
     # answer: the refusal code of a command, or the code of an operation that cannot be done.
     code: str | None = None
-    # answer: a sentence, when the message could not be done.
+    # answer: a sentence, when the message could not be done. error: what went wrong in the program, as its language prints it.
     error: str | None = None
     # answer to a read or an operation: its value, in the shape its name says.
     value: Any | None = None
@@ -513,9 +515,9 @@ class RunnerProgram:
 # RunnerMessage is a shape of the API. One line on the output of the runner. Its type says which message it is, and only the fields of that type are there.
 @dataclass(frozen=True, kw_only=True)
 class RunnerMessage:
-    # Which message it is. ready: the city is there and waits for its programs. program: a program came or went away. event: a program was told an event. command: a program sent a command. log: a program wrote a line into its log. finished: the run reached its last tick, and pauses. error: the runner cannot go on, and ends.
-    # One of: ready, program, event, command, log, finished, error.
-    type: Literal["ready", "program", "event", "command", "log", "finished", "error"]
+    # Which message it is. ready: the city is there and waits for its programs. program: a program came or went away. event: a program was told an event. command: a program sent a command. log: a program wrote a line into its log. program_error: something went wrong in a program. finished: the run reached its last tick, and pauses. error: the runner cannot go on, and ends.
+    # One of: ready, program, event, command, log, program_error, finished, error.
+    type: Literal["ready", "program", "event", "command", "log", "program_error", "finished", "error"]
     # ready: the address of the city page, for a browser on this machine.
     address: str | None = None
     # ready: the seed of the city.
@@ -528,7 +530,7 @@ class RunnerMessage:
     programs: list[RunnerLine] | None = None
     # ready: the folder with the Python client library that fits this runner. It belongs into PYTHONPATH.
     python: str | None = None
-    # program, event, command and log: the company of the program.
+    # program, event, command, log and program_error: the company of the program.
     company: str | None = None
     # Every type but ready and error: the tick the city is at.
     tick: int | None = None
@@ -540,13 +542,13 @@ class RunnerMessage:
     name: str | None = None
     # command: its parameters, with its reason among them.
     params: Any | None = None
-    # command: the file of the code that sent it.
+    # command: the file of the code that sent it. program_error: the file where it happened, when that is known.
     file: str | None = None
-    # command: the line of the code that sent it.
+    # command: the line of the code that sent it. program_error: the line where it happened.
     line: int | None = None
     # command: the answer it got.
     answer: CommandAnswer | None = None
-    # log: the line. error: a sentence that says what is wrong.
+    # log: the line. program_error: what went wrong, as the language of the program prints it. error: a sentence that says what is wrong.
     text: str | None = None
     # finished: the fingerprint of the city. Two runs with the same fingerprint at the same tick ended with the same city.
     fingerprint: str | None = None

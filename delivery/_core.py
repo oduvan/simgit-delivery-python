@@ -271,7 +271,7 @@ class _Program:
 
     def handle(self, message: dict[str, Any]) -> None:
         """Call the handler of one event. A handler that fails does not stop the program: the
-        error is printed, and the next event is handled as usual. A handler that ends the
+        error is sent and printed, and the next event is handled as usual. A handler that ends the
         program, as with sys.exit, is not done with its event: a local run waits at this tick
         for the next start."""
         assert self.line is not None
@@ -282,14 +282,75 @@ class _Program:
         try:
             if handler is not None:
                 handler[0](_event(event))
-        except Exception:  # a player's handler may fail in any way
-            traceback.print_exc(file=sys.stderr)
+        except Exception as e:  # a player's handler may fail in any way
+            self.failed(e, number=message.get("number"))
         finally:
             self.handling = None
         self.line.send(_message(type="done", number=message.get("number")))
 
+    def failed(self, error: BaseException, ends: bool = False, number: int | None = None) -> None:
+        """Tell the game about an error in the player's code, and print it. What the program
+        printed before it goes out first."""
+        text, file, line = _failure(error)
+        try:
+            sys.stdout.flush()
+        except (OSError, ValueError):
+            pass  # nobody reads it, or the program closed it
+        try:
+            if self.line is not None and not self.line.over:
+                self.line.send(_message(type="error", error=text, file=file, line=line, ends=ends or None, number=number))
+        finally:
+            print(text, file=sys.stderr, flush=True)
+
 
 _program = _Program()
+
+
+# An error as the player reads it -------------------------------------------------------
+
+_LONGEST = 10_000  # characters of a text that is sent
+
+
+def _own(filename: str) -> bool:
+    """Whether a file is the player's own: it lies in the folder of the program, and is no package
+    that was installed there."""
+    path = os.path.realpath(os.path.join(home, filename))
+    library = os.path.dirname(os.path.realpath(__file__))
+    return (path.startswith(os.path.join(home, "")) and os.path.isfile(path) and "site-packages" not in path.split(os.sep)
+            and not path.startswith(os.path.join(library, "")))
+
+
+def _failure(error: BaseException) -> tuple[str, str | None, int | None]:
+    """What to say about an error: its text, and the file and the line of the player's code where it
+    happened. The text begins at the player's code and leaves out how the library called it. When
+    nothing in it is known to be the player's, it is the whole text: more, never less."""
+    file, line = None, None
+    try:
+        begin = step = error.__traceback__
+        while step is not None:
+            filename = step.tb_frame.f_code.co_filename
+            if _own(filename):
+                begin = begin if file else step
+                file, line = _where(filename), step.tb_lineno
+            step = step.tb_next
+        if isinstance(error, SyntaxError) and error.filename and _own(error.filename):
+            # A file that could not even be read. When it is the start file, no line of the player's
+            # ran, and the text of the error alone names the place.
+            begin = begin if file else None
+            file, line = _where(error.filename), error.lineno if isinstance(error.lineno, int) else None
+        text = "".join(traceback.format_exception(type(error), error, begin)).rstrip("\n")
+    except Exception as e:  # an error so strange that it cannot be printed must not end the program
+        text = f"{type(error).__name__}, and it cannot be printed: {type(e).__name__}"
+    if len(text) > _LONGEST:
+        half = _LONGEST // 2
+        text = f"{text[:half]}\n... {len(text) - 2 * half} characters are left out here ...\n{text[-half:]}"
+    return text, file, line
+
+
+def _thread_failed(args: Any) -> None:
+    """An error that ends a thread of the player's own. The program goes on."""
+    if args.exc_type is not SystemExit and args.exc_value is not None:
+        _program.failed(args.exc_value)
 
 
 def _event(fields: dict[str, Any]) -> SimpleNamespace:
@@ -298,10 +359,14 @@ def _event(fields: dict[str, Any]) -> SimpleNamespace:
     return SimpleNamespace(**{n: fields.get(n) for n in names})
 
 
+# The folder of the player's program. python -m delivery sets it to the folder of the start file.
+home = os.path.realpath(os.getcwd())
+
+
 def _where(filename: str) -> str:
-    """The file of a caller, as the player knows it: relative to the folder the program runs
-    in, with its folders, such as lib/route.py."""
-    path = os.path.relpath(filename)
+    """A file as the player knows it: relative to the folder of the program, with its folders,
+    such as lib/route.py."""
+    path = os.path.relpath(os.path.realpath(os.path.join(home, filename)), home)
     return os.path.basename(filename) if path.startswith("..") else path
 
 

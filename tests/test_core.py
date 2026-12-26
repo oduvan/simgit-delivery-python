@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import signal
+import shutil
 import socket
 import subprocess
 import sys
@@ -26,7 +27,7 @@ import delivery  # noqa: E402
 from delivery import _api, _core  # noqa: E402
 
 SOCKET_FIELDS = {f.name for f in dataclasses.fields(_api.SocketMessage)}
-SOCKET_TYPES = {"hello", "ready", "event", "read", "command", "operation", "answer", "done"}
+SOCKET_TYPES = {"hello", "ready", "event", "read", "command", "operation", "answer", "done", "error"}
 
 
 class FakeServer:
@@ -230,10 +231,13 @@ class CoreTest(unittest.TestCase):
             raise RuntimeError("a mistake of the player")
 
         self.start()
-        self.event(1, "idle", car="1")
-        self.assertEqual(self.server.receive(), {"type": "done", "number": 1})
-        self.event(2, "idle", car="1")
-        self.assertEqual(self.server.receive(), {"type": "done", "number": 2})
+        for number in (1, 2):
+            self.event(number, "idle", car="1")
+            error = self.server.receive()
+            self.assertEqual((error["type"], error["number"]), ("error", number))
+            self.assertIn("RuntimeError: a mistake of the player", error["error"])
+            self.assertNotIn("ends", error)
+            self.assertEqual(self.server.receive(), {"type": "done", "number": number})
         self.assertEqual(handled, [1, 1])
 
     def test_an_event_with_no_handler_is_done_at_once(self) -> None:
@@ -490,7 +494,7 @@ class CoreTest(unittest.TestCase):
         start = os.path.join(self.server.dir, "main.py")
         with open(start, "w") as f:
             f.write("import delivery\nprint(delivery.me.cash)\n@delivery.on.idle\ndef free(event):\n    pass\n")
-        env = dict(os.environ, DELIVERY_SOCKET=self.server.path, PYTHONPATH=os.path.join(os.path.dirname(__file__), ".."))
+        env = dict(os.environ, DELIVERY_SOCKET=self.server.path, PYTHONPATH=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
         child = subprocess.Popen([sys.executable, "-m", "delivery", start], env=env, stdout=subprocess.PIPE, text=True)
         self.addCleanup(child.kill)
         self.server.send({"type": "hello", "company": "1", "repository": "ana-k/cars", "city": "3", "tick": 0})
@@ -504,13 +508,109 @@ class CoreTest(unittest.TestCase):
         child.stdout.close()
         self.assertEqual(out.strip(), "77")
 
-    def child(self, code: str) -> "subprocess.Popen[str]":
+    def fails(self, code: str, **files: str) -> tuple[dict, str, "subprocess.Popen[str]"]:
+        """A program of its own that makes a mistake: the message it sends, and what it prints."""
+        self.server = FakeServer(self, self.port)
+        self.addCleanup(self.server.close)
+        for name, text in files.items():
+            path = os.path.join(self.server.dir, f"{name}.py")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
+        child = self.child(code)
+        got = self.server.receive()
+        if got["type"] == "ready":
+            self.event(5, "idle", car="1")
+            got = self.server.receive()
+        self.assertEqual(got["type"], "error")
+        if not got.get("ends"):
+            self.assertEqual(self.server.receive(), {"type": "done", "number": 5})
+            self.server.close()
+        _, err = child.communicate(timeout=10)
+        self.assertEqual(err.rstrip("\n"), got["error"], "the terminal shows the same")
+        return got, err, child
+
+    def test_an_error_says_where_it_happened(self) -> None:
+        """The file and the line are the innermost ones of the player's own code, and the text begins
+        there too. The first line of every start file here is the import."""
+        handler = "@delivery.on.idle\ndef free(event):\n  "
+        route = "import json\ndef way():\n    return json.loads('{')\n"
+        for what, code, files, file, line, words, ends in [
+            ("in a handler", handler + "1 / 0\n", {}, "main.py", 4, "ZeroDivisionError", False),
+            ("in another file, inside Python's own code", "import route\n" + handler + "route.way()\n", {"route": route}, "route.py", 3, "JSONDecodeError", False),
+            ("inside the client library", handler + "delivery.read('nothing')\n", {}, "main.py", 4, "there is no readable data 'nothing'", False),
+            ("in the start file", "delivery.nothing\n", {}, "main.py", 2, "AttributeError", True),
+            ("in the grammar of the start file", "def (:\n", {}, "main.py", 2, "SyntaxError", True),
+            ("in the grammar of another file", "import route\n", {"route": "\n\nif:\n"}, "route.py", 3, "SyntaxError", True),
+            ("an import of nothing", "\nimport ordrs\n", {}, "main.py", 3, "No module named 'ordrs'", True),
+            ("without a text", handler + "raise ValueError\n", {}, "main.py", 4, "ValueError", False),
+            ("one that cannot be printed", handler + "raise type('Odd', (Exception,), {'__str__': lambda s: 1/0})()\n", {}, "main.py", 4, "Odd", False),
+            ("one so strange that Python cannot print it", handler + "raise type('Odd', (Exception,), {'__suppress_context__': property(lambda s: int('x'))})()\n", {}, "main.py", 4, "Odd, and it cannot be printed", False),
+            ("one that says nonsense about itself", handler + "raise SyntaxError('Odd', (__file__, 'no number', 1, 7))\n", {}, "main.py", None, "SyntaxError", False),
+            ("in a package that was installed next to it", "sys.path.append('site-packages')\nimport route\n" + handler + "route.way()\n", {"site-packages/route": route}, "main.py", 6, "JSONDecodeError", False),
+            ("after the folder was left", "import os\n" + handler + "os.chdir('/'); 1 / 0\n", {}, "main.py", 5, "ZeroDivisionError", False),
+        ]:
+            with self.subTest(what):
+                got, err, child = self.fails(code, **files)
+                self.assertEqual((got.get("file"), got.get("line"), got.get("ends", False)), (file, line, ends), err)
+                self.assertIn(words, got["error"])
+                if line is not None and "SyntaxError" not in words and "cannot be printed" not in words:
+                    self.assertIn(f"main.py\", line {line if file == 'main.py' else 5}, in ", got["error"], "the text begins at the start file")
+                self.assertNotIn("runpy", got["error"])
+                self.assertNotIn("in handle", got["error"])
+                self.assertEqual(child.returncode, 1 if ends else 0)
+
+    def test_the_library_inside_the_folder_of_the_program(self) -> None:
+        shutil.copytree(os.path.dirname(_core.__file__), os.path.join(self.server.dir, "delivery"))
+        self.child("@delivery.on.idle\ndef free(event):\n  delivery.read('nothing')\n")
+        self.assertEqual(self.server.receive()["type"], "ready")
+        self.event(5, "idle", car="1")
+        got = self.server.receive()
+        self.assertEqual((got["type"], got["file"], got["line"]), ("error", "main.py", 4))
+        self.assertNotIn("in handle", got["error"])
+
+    def test_a_start_file_in_another_folder(self) -> None:
+        """The files next to the start file can be imported, and the names of files begin there."""
+        with open(os.path.join(self.server.dir, "route.py"), "w") as f:
+            f.write("way = 1 / 0\n")
+        self.child("import route\n", start=os.path.join(self.server.dir, "main.py"), cwd="/")
+        got = self.server.receive()
+        self.assertEqual((got["type"], got["file"], got["line"]), ("error", "route.py", 1), got["error"])
+
+    def test_what_was_printed_before_an_error_comes_first(self) -> None:
+        child = self.child("print('before')\n1 / 0\n", stderr=subprocess.STDOUT)
+        out, _ = child.communicate(timeout=10)
+        self.assertTrue(out.startswith("before\nTraceback"), out)
+
+    def test_an_error_with_what_is_no_text(self) -> None:
+        self.child("@delivery.on.idle\ndef free(event):\n  raise ValueError(chr(0xD800) + chr(0))\n")
+        self.assertEqual(self.server.receive()["type"], "ready")
+        self.event(5, "idle", car="1")
+        self.assertIn("ValueError", self.server.receive()["error"])
+        self.assertEqual(self.server.receive(), {"type": "done", "number": 5})
+
+    def test_a_long_error_is_cut_in_the_middle(self) -> None:
+        got, _, _ = self.fails("@delivery.on.idle\ndef free(event):\n  raise ValueError('begin' + 'x' * 2_000_000 + 'end')\n")
+        self.assertLess(len(got["error"]), 10_200)
+        self.assertIn("ValueError: begin", got["error"])
+        self.assertTrue(got["error"].endswith("end"))
+        self.assertIn("characters are left out here", got["error"])
+
+    def test_an_error_in_a_thread_does_not_end_the_program(self) -> None:
+        child = self.child("def work():\n  1 / 0\nt = threading.Thread(target=work)\nt.start()\nt.join()\n@delivery.on.idle\ndef free(event): pass\n")
+        got = self.server.receive()
+        self.assertEqual((got["type"], got["file"], got["line"]), ("error", "main.py", 3))
+        self.assertNotIn("ends", got)
+        self.assertEqual(self.server.receive()["type"], "ready")
+        self.server.close()
+        child.communicate(timeout=10)
+
+    def child(self, code: str, start: str = "main.py", cwd: str = "", stderr: int = subprocess.PIPE) -> "subprocess.Popen[str]":
         """A program of its own, started as the game starts it, after hello."""
-        start = os.path.join(self.server.dir, "main.py")
-        with open(start, "w") as f:
+        with open(os.path.join(self.server.dir, "main.py"), "w") as f:
             f.write("import delivery, sys, threading\n" + code)
-        env = dict(os.environ, DELIVERY_SOCKET=self.server.path, PYTHONPATH=os.path.join(os.path.dirname(__file__), ".."))
-        child = subprocess.Popen([sys.executable, "-m", "delivery", start], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        env = dict(os.environ, DELIVERY_SOCKET=self.server.path, PYTHONPATH=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+        child = subprocess.Popen([sys.executable, "-m", "delivery", start], env=env, cwd=cwd or self.server.dir, stdout=subprocess.PIPE, stderr=stderr, text=True)
         self.addCleanup(child.kill)
         self.server.send({"type": "hello", "company": "1", "repository": "ana-k/cars", "city": "3", "tick": 0})
         return child
@@ -558,7 +658,7 @@ class CoreTest(unittest.TestCase):
         if self.port:
             with socket.create_server(("127.0.0.1", 0)) as was:
                 nobody = f"tcp://127.0.0.1:{was.getsockname()[1]}/s3cret"
-        env = dict(os.environ, DELIVERY_SOCKET=nobody, PYTHONPATH=os.path.join(os.path.dirname(__file__), ".."))
+        env = dict(os.environ, DELIVERY_SOCKET=nobody, PYTHONPATH=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
         start = os.path.join(self.server.dir, "main.py")
         with open(start, "w") as f:
             f.write("import delivery\n")
