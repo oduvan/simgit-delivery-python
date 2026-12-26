@@ -15,6 +15,7 @@ import collections
 import dataclasses
 import functools
 import json
+import operator
 import os
 import secrets
 import socket
@@ -34,6 +35,16 @@ class DeliveryError(Exception):
     def __init__(self, sentence: str, code: str | None = None):
         super().__init__(sentence)
         self.code = code
+
+
+def _whole(value: Any, what: str) -> int:
+    """A whole number, as the game counts. Half of a tank is 20000.0 in Python, and that is one too."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    try:
+        return operator.index(value)
+    except TypeError:
+        raise DeliveryError(f"{what} has to be a whole number, and this is {value!r}") from None
 
 
 # What the game sends, as the generated shapes ------------------------------------------
@@ -139,8 +150,10 @@ class _Program:
     was not taken yet, and the answers it read in this handler."""
 
     def __init__(self) -> None:
-        self.handlers: dict[str, tuple[Callable[[Any], Any], int | None]] = {}
+        # By the name of the event, and the limit when it has one.
+        self.handlers: dict[tuple[str, int | None], Callable[[Any], Any]] = {}
         self.ready = False  # the game knows which events the program wants
+        self.refused = ""  # why it does not take them
         self.line: _Line | None = None
         self.cache: dict[str, Any] = {}
         self.handling: int | None = None  # the thread that runs a handler now
@@ -166,6 +179,8 @@ class _Program:
         assert self.line is not None
         while True:
             with self.came:
+                if self.refused:
+                    raise DeliveryError(f"the game does not start this program: {self.refused}")
                 if wanted:
                     return wanted.popleft()
                 if self.reading:
@@ -180,9 +195,21 @@ class _Program:
                     self.reading = False
                     if got.get("type") == "event":
                         self.events.append(got)
+                    elif got.get("id") == "ready":  # it is answered only when something is wrong with it
+                        self.refused = got.get("error") or "no reason was given"
                     elif got.get("type") == "answer":
                         self.answers.append(got)
                     self.came.notify_all()
+
+    def subscribe(self, name: str, limit: int | None, handler: Callable[[Any], Any]) -> None:
+        """Keep the handler of an event. While it runs, a program may put another one in its place."""
+        there = (name, limit) in self.handlers
+        which = name if limit is None else f"{name}({limit})"
+        if self.ready and not there:
+            raise DeliveryError(f"a handler for the event {which} has to be there when the start file ends")
+        if there and not self.ready:
+            raise DeliveryError(f"there are two handlers for the event {which}. Only one function gets it, so let it do both")
+        self.handlers[name, limit] = handler
 
     def ask(self, message: dict[str, Any]) -> dict[str, Any]:
         """Send a message and wait for its answer. An event that comes meanwhile is handed out
@@ -261,12 +288,12 @@ class _Program:
         assert self.line is not None
         self.ready = True
         events = []
-        for name, (_, limit) in self.handlers.items():
+        for name, limit in self.handlers:
             sub: dict[str, Any] = {"name": name}
             if limit is not None:
                 sub["limit"] = limit
             events.append(sub)
-        self.line.send(_message(type="ready", events=events))
+        self.line.send(_message(type="ready", id="ready", events=events))
         while True:
             self.handle(self.take(self.events))
 
@@ -279,10 +306,11 @@ class _Program:
         self.cache.clear()
         self.handling = threading.get_ident()
         event = message.get("event") or {}
-        handler = self.handlers.get(event.get("name", ""))
+        name = event.get("name", "")
+        handler = self.handlers.get((name, event.get("x") if name in _api.EVENTS_WITH_LIMIT else None))
         try:
             if handler is not None:
-                handler[0](_event(event))
+                handler(_event(event))
         except Exception as e:  # a player's handler may fail in any way
             self.failed(e, number=message.get("number"))
         finally:
@@ -444,14 +472,21 @@ class _On:
             raise AttributeError(f"there is no event {name!r}")
 
         def subscribe(arg: Any) -> Any:
-            if _program.ready and name not in _program.handlers:
-                raise DeliveryError(f"a handler for the event {name} has to be there when the start file ends")
             if callable(arg):
-                _program.handlers[name] = (arg, None)
+                if name in _api.EVENTS_WITH_LIMIT:
+                    raise DeliveryError(f"the event {name} needs a limit, as in @on.{name}(10000)")
+                _program.subscribe(name, None, arg)
                 return arg
+            if name not in _api.EVENTS_WITH_LIMIT:
+                raise DeliveryError(f"the event {name} has no limit: write @on.{name}")
+            limit = _whole(arg, f"the limit of the event {name}")
+            if limit < 1:
+                raise DeliveryError(f"the limit of the event {name} has to be 1 or more, because it comes when a car has less")
+            if limit >= 2**63:
+                raise DeliveryError(f"the limit of the event {name} is larger than any number of the game: {limit}")
 
             def with_limit(handler: Callable[[Any], Any]) -> Callable[[Any], Any]:
-                _program.handlers[name] = (handler, int(arg))
+                _program.subscribe(name, limit, handler)
                 return handler
             return with_limit
 
@@ -473,11 +508,14 @@ class _Params:
         self.names = [f.name for f in fields if f.name not in given]
         # A field of the kind id or text is text on the wire; a whole number stays a number.
         self._text = {f.name for f in fields if str(f.type).startswith("str")}
+        self._numbers = {f.name for f in fields if str(f.type).startswith("int")}
         self._texts = {f.name for f in fields if str(f.type).startswith("list[str]")}
 
     def _value(self, name: str, value: Any) -> Any:
         if name in self._text and (isinstance(value, (int, str)) or hasattr(value, "id")):
             return _id(value)
+        if name in self._numbers:
+            return _whole(value, f"{name} of {self._of}")
         if name in self._texts and not isinstance(value, str):
             return [_id(v) for v in value]
         if isinstance(value, list):

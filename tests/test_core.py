@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from typing import Any
 
@@ -133,6 +134,60 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(ready["events"], [{"name": "idle"}, {"name": "fuel_below", "limit": 20}])
         with self.assertRaises(AttributeError):
             delivery.on.no_such_event
+
+    def test_a_limit_that_makes_no_sense(self) -> None:
+        """Without a word the program would wait for ever for an event that never comes."""
+        def handler(event):
+            pass
+
+        for wrong, want in (
+            (lambda: delivery.on.fuel_below(handler), "the event fuel_below needs a limit, as in @on.fuel_below(10000)"),
+            (lambda: delivery.on.idle(5), "the event idle has no limit: write @on.idle"),
+            (lambda: delivery.on.fuel_below("abc"), "the limit of the event fuel_below has to be a whole number, and this is 'abc'"),
+            (lambda: delivery.on.fuel_below(0.5), "the limit of the event fuel_below has to be a whole number, and this is 0.5"),
+            (lambda: delivery.on.service_below(0), "the limit of the event service_below has to be 1 or more, because it comes when a car has less"),
+            (lambda: delivery.on.fuel_below(2**63), f"the limit of the event fuel_below is larger than any number of the game: {2**63}"),
+            (lambda: delivery.on.service_below(-5.0), "the limit of the event service_below has to be 1 or more, because it comes when a car has less"),
+        ):
+            with self.assertRaises(delivery.DeliveryError) as e:
+                wrong()
+            self.assertEqual(str(e.exception), want)
+        self.assertEqual(_core._program.handlers, {})
+
+    def test_several_limits_for_one_event(self) -> None:
+        got = []
+
+        @delivery.on.fuel_below(40000 / 2)  # a whole number, though Python writes 20000.0
+        def low(event):
+            got.append(("low", event.fuel))
+
+        @delivery.on.fuel_below(5000)
+        def very_low(event):
+            got.append(("very low", event.fuel))
+
+        self.assertEqual(self.start()["events"], [{"name": "fuel_below", "limit": 20000}, {"name": "fuel_below", "limit": 5000}])
+        for number, x, fuel in ((1, 20000, 19000), (2, 5000, 4000)):
+            self.event(number, "fuel_below", car="1", x=x, fuel=fuel)
+            self.assertEqual(self.server.receive()["type"], "done")
+        self.assertEqual(got, [("low", 19000), ("very low", 4000)])
+
+    def test_two_handlers_for_one_event(self) -> None:
+        delivery.on.idle(lambda event: None)
+        delivery.on.fuel_below(5)(lambda event: None)
+        with self.assertRaisesRegex(delivery.DeliveryError, "there are two handlers for the event idle"):
+            delivery.on.idle(lambda event: None)
+        with self.assertRaisesRegex(delivery.DeliveryError, r"there are two handlers for the event fuel_below\(5\)"):
+            delivery.on.fuel_below(5)(lambda event: None)
+
+    def test_the_game_does_not_take_the_events(self) -> None:
+        delivery.on.idle(lambda event: None)
+        ready = self.start()
+        self.server.send({"type": "answer", "id": ready["id"], "error": "a program can ask for 100 events"})
+        for _ in range(100):
+            if self.errors:
+                break
+            time.sleep(0.02)
+        self.assertEqual([str(e) for e in self.errors], ["the game does not start this program: a program can ask for 100 events"])
 
     def test_one_handler_at_a_time(self) -> None:
         seen: list[str] = []
@@ -317,6 +372,7 @@ class CoreTest(unittest.TestCase):
             car = delivery.me.cars[event.car]
             car.go_to(place=7)  # a keyword id is text on the wire, as a positional one
             car.refuel(30)  # a whole number stays a number
+            car.refuel(40000 / 2)  # this is one too, though Python writes 20000.0
 
         self.start()
         self.event(1, "idle", car="4")
@@ -327,6 +383,9 @@ class CoreTest(unittest.TestCase):
         fuel = self.server.receive()
         self.assertEqual(fuel["params"], {"car": "4", "amount": 30})
         self.answer(fuel, accepted=True, command_id="2")
+        half = self.server.receive()
+        self.assertEqual(json.dumps(half["params"]["amount"]), "20000")
+        self.answer(half, accepted=True, command_id="3")
         self.assertEqual(self.server.receive()["type"], "done")
         self.assertEqual(self.errors, [])
 
@@ -379,16 +438,17 @@ class CoreTest(unittest.TestCase):
 
         @delivery.on.idle
         def free(event):
-            try:
-                delivery.me.cars[event.car].refuel(float("nan"))
-            except delivery.DeliveryError as e:
-                failures.append(str(e))
+            for amount in (float("nan"), 12.5, "all"):
+                try:
+                    delivery.me.cars[event.car].refuel(amount)
+                except delivery.DeliveryError as e:
+                    failures.append(str(e))
 
         self.start()
         self.event(1, "idle", car="4")
         self.answer(self.server.receive(), value={"cars": [{"id": "4"}]})
         self.assertEqual(self.server.receive()["type"], "done")  # the command was never sent
-        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures, [f"amount of car.refuel has to be a whole number, and this is {x}" for x in ("nan", "12.5", "'all'")])
 
     def test_can_at_the_top(self) -> None:
         got: list = []
