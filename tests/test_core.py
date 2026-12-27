@@ -501,6 +501,41 @@ class CoreTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             delivery.can(print)
 
+    def test_a_command_of_the_company(self) -> None:
+        got: list = []
+
+        @delivery.on.offer_added
+        def look(event):
+            offer = delivery.markets.cars[event.offer]
+            got.append(delivery.can(delivery.bid, offer, offer.lowest_bid))
+            got.append(delivery.bid(offer, 12_000.0, reason="a cheap one"))
+            got.append(delivery.cancel_bid(event.offer))
+
+        self.start()
+        self.event(1, "offer_added", market="cars", offer="7")
+        ask = self.server.receive()
+        self.assertEqual((ask["type"], ask["name"]), ("read", "markets.cars"))
+        self.answer(ask, value=[{"id": "7", "lowest_bid": 12000}])
+        ask = self.server.receive()
+        self.assertEqual(ask["params"]["command"], {"name": "bid", "params": {"offer": "7", "amount": 12000}})
+        self.answer(ask, value={"accepted": True, "price": 12000})
+        ask = self.server.receive()
+        self.assertEqual((ask["type"], ask["name"]), ("command", "bid"))
+        self.assertEqual(ask["params"], {"offer": "7", "amount": 12000, "reason": "a cheap one"})
+        self.answer(ask, accepted=True, command_id="1")
+        ask = self.server.receive()
+        self.assertEqual((ask["name"], ask["params"]), ("cancel_bid", {"offer": "7"}))
+        self.answer(ask, accepted=False, code="unknown")
+        self.assertEqual(self.server.receive()["type"], "done")
+        self.assertEqual(got[0].price, 12000)
+        self.assertEqual([a.accepted for a in got[1:]], [True, False])
+        with self.assertRaises(AttributeError):
+            delivery.markets.houses
+        with self.assertRaises(TypeError):
+            delivery.bid("7", 1, 2)
+        self.assertTrue({"bid", "take_loan", "markets", "orders"} <= set(delivery.__all__) & set(dir(delivery)))
+        self.assertFalse({"go_to", "car.go_to"} & set(delivery.__all__))
+
     def test_one_thread_at_a_time(self) -> None:
         both = threading.Barrier(2)
         values: list[int] = []

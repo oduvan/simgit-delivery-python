@@ -12,7 +12,7 @@ live city over HTTPS, with an access key.
         tick = changed.tick
 
 It can do everything that uploaded code can do, but no event is sent to it: it asks what changed. The
-names are the same: city.me, city.map, city.memory, car.go_to(place, reason="...").
+names are the same: city.me, city.map, city.memory, city.bid(offer, amount), car.go_to(place, reason="...").
 
 The key and the server are those of the CLI: what "delivery login" stored, or DELIVERY_KEY and
 DELIVERY_SERVER. The key goes to the server it was made for and to nobody else.
@@ -76,7 +76,8 @@ def connect(city: Any = None) -> OutsideCity:
 
 class OutsideCity:
     """A city, seen from outside. It has every name that city has for uploaded code, such as city.tick,
-    city.map and city.route_length(a, b), and what else a program needs: me, memory, can, read and cities.
+    city.map and city.route_length(a, b), and what else a program needs: me, markets, memory, can, read, cities, and
+    the commands of the company, such as city.bid(offer, amount).
     What only a program outside can do are methods too, such as city.code_status().
 
     Nothing that is read is kept: every read asks the game."""
@@ -85,6 +86,7 @@ class OutsideCity:
         self._way = way
         self._city = _core._City(way)
         self.me = _core._Me(way)
+        self.markets = _core._Markets(way)
         self.memory = _core._Memory(way)
 
     def __getattr__(self, name: str) -> Any:
@@ -92,6 +94,8 @@ class OutsideCity:
             raise AttributeError(name)
         if name in _api.OUTSIDE_OPERATIONS:
             return _core._operation(self._way, name)
+        if name in _core.COMPANY_COMMANDS:
+            return _core._CommandMethod(self._way, name)
         return getattr(self._city, name)
 
     def changes(self, since: Any, own: bool = False) -> Changed:

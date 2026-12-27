@@ -559,14 +559,15 @@ def _operation(game: Game, name: str) -> Callable[..., Any]:
 
 
 class _CommandMethod:
-    """A command of a thing, as a method: car.go_to(place, reason=...). Its can(...) asks what
-    the command would do, without sending it."""
+    """A command of a thing, as a method: car.go_to(place, reason=...), or one of the company, as a
+    function: bid(offer, amount). Its can(...) asks what the command would do, without sending it."""
 
-    def __init__(self, game: Game, thing: str, thing_id: str, name: str):
+    def __init__(self, game: Game, name: str, **thing: str):
+        """thing is the thing that the command is for, with its id. A command of the company has none."""
         self._game = game
-        self._command = f"{thing}.{name}"
-        self._thing = {thing: thing_id}
-        self._params = _Params(self._command, thing)
+        self._command = name
+        self._thing = thing
+        self._params = _Params(name, *thing)
 
     def _build(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
         return self._thing | self._params.build(args, kwargs, by_name=("reason",))
@@ -597,7 +598,7 @@ class _Thing:
         if hasattr(self._fields, name):
             return getattr(self._fields, name)
         if f"{self._kind}.{name}" in _api.COMMANDS:
-            return _CommandMethod(self._game, self._kind, self._fields.id, name)
+            return _CommandMethod(self._game, f"{self._kind}.{name}", **{self._kind: self._fields.id})
         raise AttributeError(f"{'an' if self._kind[0] in 'aeiou' else 'a'} {self._kind} has no {name!r}")
 
     def __repr__(self) -> str:
@@ -698,8 +699,15 @@ def _listed(game: Game, name: str) -> Things:
     return Things(read, f"among the {name} there is none with the id")
 
 
-def listed(name: str) -> Things:
-    """orders, businesses and every other list of the city, by its name."""
+# The commands that are for the company as a whole, such as bid. A command of a thing has a dot: car.go_to.
+COMPANY_COMMANDS = tuple(name for name in _api.COMMANDS if "." not in name)
+
+
+def named(name: str) -> Any:
+    """What the package has under a name of the API description: orders, businesses and every other list of the
+    city, and the commands of the company, such as bid."""
+    if name in COMPANY_COMMANDS:
+        return _CommandMethod(_inside, name)
     if name not in LISTED:
         raise AttributeError(f"delivery has no {name!r}")
     return _listed(_inside, name)
@@ -755,6 +763,21 @@ class _City:
 city = _City(_inside)
 
 
+class _Markets:
+    """The markets of the city: markets.cars, markets.loans and every other one, each a list of offers."""
+
+    def __init__(self, game: Game):
+        self._game = game
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_") or f"markets.{name}" not in _api.DATA:
+            raise AttributeError(f"there is no market of {name}")
+        return _listed(self._game, f"markets.{name}")
+
+
+markets = _Markets(_inside)
+
+
 class _Memory:
     """The company's memory, which lasts across restarts: memory["plan"] = "north". A value
     is text; anything else is written as its text."""
@@ -788,10 +811,10 @@ memory = _Memory(_inside)
 
 def can(command: _CommandMethod, *args: Any, **kwargs: Any) -> Any:
     """What a command would do if it were sent now, without sending it:
-    can(car.go_to, place). The answer has accepted, code, and for a drive route_length and
-    ticks."""
+    can(car.go_to, place) or can(bid, offer, amount). The answer has accepted, code, and for a
+    drive route_length and ticks."""
     if not isinstance(command, _CommandMethod):
-        raise TypeError("can takes a command of a thing, such as can(car.go_to, place)")
+        raise TypeError("can takes a command, such as can(car.go_to, place)")
     return command.can(*args, **kwargs)
 
 

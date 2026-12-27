@@ -16,11 +16,12 @@ def next_job(event):
 ```
 
 Your program gets only the events it has a handler for. Each event carries only its own data;
-read the rest when you need it, with `me`, `orders`, `businesses`, `city`, `city.map`, `memory` and `read(name)`. What
+read the rest when you need it, with `me`, `orders`, `businesses`, `markets`, `city`, `city.map`, `memory` and `read(name)`. What
 you read has the fields the API reference names, as attributes: `city.map.roads[0].length`. A
 field that the game left out, such as the place of a car that is on a road, is `None`. A car's commands
-are its methods, such as `car.go_to(place)` and `car.halt()`, and every command can take a
-`reason`, which the game shows in your history of decisions. `can(car.go_to, place)` asks what
+are its methods, such as `car.go_to(place)` and `car.halt()`. A command for the company as a whole is a function:
+`from delivery import bid, markets`, and then `bid(offer, amount)` for one of `markets.cars`. Every command can take a
+`reason`, which the game shows in your history of decisions. `can(car.go_to, place)` or `can(bid, offer, amount)` asks what
 a command would do, without sending it.
 
 You walk `me.cars`, `orders` and `businesses` with `for`, and take one of them by its id: `orders["12"]`. Three helpers
@@ -78,8 +79,8 @@ while True:
 With `city.changes(since=tick, own=True)` it gets only the events that your company alone is told of, and waits for the next of them. A program that
 has no interest in the orders of others reads much less this way.
 
-`city.me`, `city.orders`, `city.businesses`, `city.map`, `city.memory`, `city.can(car.go_to, place)` and a car's commands have the names
-they have inside. Nothing that is read is kept: every read asks the game. When the server is away for a
+`city.me`, `city.orders`, `city.businesses`, `city.markets`, `city.map`, `city.memory`, `city.can(car.go_to, place)`, `city.bid(offer, amount)` and
+a car's commands have the names they have inside. Nothing that is read is kept: every read asks the game. When the server is away for a
 moment, the library asks again for a minute, and a command is never done twice.
 
 The game changes, and a library that was installed long ago may no longer fit. The game says so by itself:

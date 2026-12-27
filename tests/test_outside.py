@@ -210,6 +210,17 @@ class OutsideTest(unittest.TestCase):
         with self.assertRaises(AttributeError):
             car.fly
 
+    def test_the_markets_and_the_commands_of_the_company(self) -> None:
+        city = self.connect()
+        self.game.answers = [(200, [{"id": "7", "lowest_bid": 12000}]), (200, {"accepted": True, "price": 12000}), (200, {"accepted": True, "command_id": "5"})]
+        offer = city.markets.cars["7"]
+        self.assertEqual(city.can(city.bid, offer, offer.lowest_bid).price, 12000)
+        self.assertTrue(city.bid(offer, 12000, reason="a cheap one").accepted)
+        self.assertEqual(self.game.lines(), ["GET /api/cities/3/data/markets.cars", "POST /api/cities/3/operations/can", "POST /api/cities/3/commands"])
+        self.assertEqual(self.game.asked[2]["body"], {"name": "bid", "params": {"offer": "7", "amount": 12000, "reason": "a cheap one"}})
+        with self.assertRaises(AttributeError):
+            city.go_to
+
     def test_the_memory_and_the_uploaded_programs(self) -> None:
         city = self.connect()
         self.game.answers = [(200, {}), (200, {"name": "plan", "value": "6", "written_by": "ui", "tick": 1}), (404, {"error": "nothing", "code": "unknown"}),
