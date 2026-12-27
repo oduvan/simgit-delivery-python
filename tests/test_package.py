@@ -50,6 +50,13 @@ class ThePackage(unittest.TestCase):
                     self.assertEqual(told, (f"sha256={digest}", str(len(wheel.read(name)))), name)
 
 
+    def test_an_old_python_is_told_so(self):
+        # An editor starts a program with whatever Python is chosen there.
+        old = "import sys; sys.version_info = (3, 9, 6, 'final', 0); import delivery"
+        done = subprocess.run([sys.executable, "-c", old], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stderr), (1, f"delivery needs Python 3.10 or newer, and {sys.executable} is 3.9\n"))
+
+
 @unittest.skipUnless(importlib.util.find_spec("ensurepip"), "this Python cannot make an environment of its own")
 class TheInstalledLibrary(unittest.TestCase):
     @classmethod

@@ -14,7 +14,11 @@ Run the start file with python -m delivery main.py. The game's code container an
 do this, and give the program its socket in DELIVERY_SOCKET.
 """
 
+import sys
 from typing import Any
+
+if sys.version_info < (3, 10):
+    raise SystemExit(f"delivery needs Python 3.10 or newer, and {sys.executable} is {sys.version_info[0]}.{sys.version_info[1]}")
 
 from ._core import COMPANY_COMMANDS, LISTED, Answer, Car, Cars, DeliveryError, Order, Things, can, cities, city, connect, log, markets, me, memory, named, on, read, run
 
