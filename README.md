@@ -19,12 +19,12 @@ Your program gets only the events it has a handler for. Each event carries only 
 read the rest when you need it, with `me`, `orders`, `businesses`, `markets`, `city`, `city.map`, `memory` and `read(name)`. What
 you read has the fields the API reference names, as attributes: `city.map.roads[0].length`. A
 field that the game left out, such as the place of a car that is on a road, is `None`. A car's commands
-are its methods, such as `car.go_to(place)` and `car.halt()`. A command for the company as a whole is a function:
+are its methods, such as `car.go_to(place)` and `car.halt()`, and those of a driver are too: `driver.assign(car)`. A command for the company as a whole is a function:
 `from delivery import bid, markets`, and then `bid(offer, amount)` for one of `markets.cars`. Every command can take a
 `reason`, which the game shows in your history of decisions. `can(car.go_to, place)` or `can(bid, offer, amount)` asks what
 a command would do, without sending it.
 
-You walk `me.cars`, `orders` and `businesses` with `for`, and take one of them by its id: `orders["12"]`. Three helpers
+You walk `me.cars`, `me.drivers`, `orders` and `businesses` with `for`, and take one of them by its id: `orders["12"]`. Three helpers
 put together what you would read anyway: `car.orders` are the orders the car has taken, `car.has_all(order)` says whether
 all their goods are on board, and `order.next_storage(car)` is the nearest storage with something that is still missing.
 

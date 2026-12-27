@@ -646,7 +646,11 @@ class Order(_Thing):
         return _operation(self._game, "city.nearest")(start, "storage", items)
 
 
-_THINGS: dict[str, type[_Thing]] = {"MyCar": Car, "Order": Order}
+class Driver(_Thing):
+    _kind = "driver"
+
+
+_THINGS: dict[str, type[_Thing]] = {"MyCar": Car, "MyDriver": Driver, "Order": Order}
 
 
 class Things:
@@ -688,6 +692,14 @@ class Cars(Things):
         super().__init__(lambda: made, "the company has no car")
 
 
+class Drivers(Things):
+    """The company's drivers."""
+
+    def __init__(self, drivers: list[_api.MyDriver], game: Game = _inside):
+        made = [Driver(d, game) for d in drivers]
+        super().__init__(lambda: made, "the company has no driver")
+
+
 # The lists that belong to no company, such as orders. The names come from the generated file.
 LISTED = tuple(name for name, shape in _api.DATA_SHAPES.items()
                if "." not in name and typing.get_origin(shape) is list and hasattr(typing.get_args(shape)[0], "__dataclass_fields__")
@@ -727,7 +739,7 @@ def _field(game: Game, of: str, name: str) -> Any:
 
 
 class _Me:
-    """The company's own data. me.cars reads the cars; every other field reads me."""
+    """The company's own data. me.cars reads the cars and me.drivers the drivers; every other field reads me."""
 
     def __init__(self, game: Game):
         self._game = game
@@ -736,6 +748,10 @@ class _Me:
     def cars(self) -> Cars:
         # Read from me, so that the cars and the rest of me are of the same tick.
         return Cars(self._game.read("me").cars, self._game)
+
+    @property
+    def drivers(self) -> Drivers:
+        return Drivers(self._game.read("me").drivers, self._game)
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
