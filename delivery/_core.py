@@ -475,6 +475,9 @@ class Answer:
     def refused(self) -> bool:
         return not self.accepted
 
+    def __bool__(self) -> bool:
+        return self.accepted
+
 
 class _On:
     """@on.idle subscribes a handler to the event idle; @on.fuel_below(20) to an event with

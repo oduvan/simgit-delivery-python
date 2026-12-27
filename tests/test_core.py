@@ -260,6 +260,11 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(self.server.receive()["type"], "done")
         self.assertEqual(answers, [delivery.Answer(accepted=True, code="", command_id="12")])
 
+    def test_an_answer_counts_as_true_when_it_is_a_yes(self) -> None:
+        for yes in (True, False):
+            self.assertIs(bool(delivery.Answer(accepted=yes)), yes)
+            self.assertIs(bool(_api.CanAnswer(tick=1, accepted=yes)), yes)
+
     def test_what_answers_an_event(self) -> None:
         """Everything a handler sends names the event it was called for. What a thread of the player's own sends,
         also while a handler works, names none."""
