@@ -17,6 +17,7 @@ import functools
 import json
 import operator
 import os
+import re
 import secrets
 import socket
 import sys
@@ -593,7 +594,7 @@ class _Thing:
     def __init__(self, fields: Any, game: Game = _inside):
         self._fields = fields
         self._game = game
-        self._kind = self._kind or type(fields).__name__.lower()
+        self._kind = self._kind or re.sub(r"\B([A-Z])", r" \1", type(fields).__name__).lower()  # a CarOffer is a "car offer"
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):  # Python asks for names of its own, also before _fields is there
@@ -602,7 +603,8 @@ class _Thing:
             return getattr(self._fields, name)
         if f"{self._kind}.{name}" in _api.COMMANDS:
             return _CommandMethod(self._game, f"{self._kind}.{name}", **{self._kind: self._fields.id})
-        raise AttributeError(f"{'an' if self._kind[0] in 'aeiou' else 'a'} {self._kind} has no {name!r}")
+        help = f". {name}(…) is a call of its own: from delivery import {name}" if name in _api.COMMANDS else ""
+        raise AttributeError(f"{'an' if self._kind[0] in 'aeiou' else 'a'} {self._kind} has no {name!r}{help}")
 
     def __repr__(self) -> str:
         return f"<{self._kind} {self._fields.id}>"

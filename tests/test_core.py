@@ -515,6 +515,8 @@ class CoreTest(unittest.TestCase):
             got.append(delivery.can(delivery.bid, offer, offer.lowest_bid))
             got.append(delivery.bid(offer, 12_000.0, reason="a cheap one"))
             got.append(delivery.cancel_bid(event.offer))
+            with self.assertRaisesRegex(AttributeError, r"a car offer has no 'bid'. bid\(…\) is a call of its own: from delivery import bid"):
+                offer.bid(12_000)
 
         self.start()
         self.event(1, "offer_added", market="cars", offer="7")
