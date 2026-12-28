@@ -20,16 +20,16 @@ from typing import Any
 if sys.version_info < (3, 10):
     raise SystemExit(f"delivery needs Python 3.10 or newer, and {sys.executable} is {sys.version_info[0]}.{sys.version_info[1]}")
 
-from ._core import LISTED, Answer, Car, Cars, DeliveryError, Order, Things, can, cities, city, connect, listed, log, me, memory, on, read, run
+from ._core import COMPANY_COMMANDS, LISTED, Answer, Car, Cars, DeliveryError, Driver, Drivers, Order, Things, can, cities, city, connect, log, markets, me, memory, named, on, read, run
 
-__all__ = ["Answer", "Car", "Cars", "DeliveryError", "Order", "Things", "can", "cities", "city", "connect", "log", "me", "memory", "on", "read", "run", *LISTED]
+__all__ = ["Answer", "Car", "Cars", "DeliveryError", "Driver", "Drivers", "Order", "Things", "can", "cities", "city", "connect", "log", "markets", "me", "memory", "on", "read", "run", *LISTED, *COMPANY_COMMANDS]
 
 
 def __getattr__(name: str) -> Any:
-    """orders, businesses and the other lists of the city. The API description names them, so a new one needs
-    no change here."""
-    return listed(name)
+    """orders, businesses and the other lists of the city, and the commands of the company, such as bid. The API
+    description names them, so a new one needs no change here."""
+    return named(name)
 
 
 def __dir__() -> list[str]:
-    return sorted({*globals(), *LISTED})
+    return sorted({*globals(), *LISTED, *COMPANY_COMMANDS})

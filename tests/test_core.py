@@ -280,6 +280,11 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(self.server.receive()["type"], "done")
         self.assertEqual(answers, [delivery.Answer(accepted=True, code="", command_id="12")])
 
+    def test_an_answer_counts_as_true_when_it_is_a_yes(self) -> None:
+        for yes in (True, False):
+            self.assertIs(bool(delivery.Answer(accepted=yes)), yes)
+            self.assertIs(bool(_api.CanAnswer(tick=1, accepted=yes)), yes)
+
     def test_what_answers_an_event(self) -> None:
         """Everything a handler sends names the event it was called for. What a thread of the player's own sends,
         also while a handler works, names none."""
@@ -521,6 +526,43 @@ class CoreTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             delivery.can(print)
 
+    def test_a_command_of_the_company(self) -> None:
+        got: list = []
+
+        @delivery.on.offer_added
+        def look(event):
+            offer = delivery.markets.cars[event.offer]
+            got.append(delivery.can(delivery.bid, offer, offer.lowest_bid))
+            got.append(delivery.bid(offer, 12_000.0, reason="a cheap one"))
+            got.append(delivery.cancel_bid(event.offer))
+            with self.assertRaisesRegex(AttributeError, r"a car offer has no 'bid'. bid\(…\) is a call of its own: from delivery import bid"):
+                offer.bid(12_000)
+
+        self.start()
+        self.event(1, "offer_added", market="cars", offer="7")
+        ask = self.server.receive()
+        self.assertEqual((ask["type"], ask["name"]), ("read", "markets.cars"))
+        self.answer(ask, value=[{"id": "7", "lowest_bid": 12000}])
+        ask = self.server.receive()
+        self.assertEqual(ask["params"]["command"], {"name": "bid", "params": {"offer": "7", "amount": 12000}})
+        self.answer(ask, value={"accepted": True, "price": 12000})
+        ask = self.server.receive()
+        self.assertEqual((ask["type"], ask["name"]), ("command", "bid"))
+        self.assertEqual(ask["params"], {"offer": "7", "amount": 12000, "reason": "a cheap one"})
+        self.answer(ask, accepted=True, command_id="1")
+        ask = self.server.receive()
+        self.assertEqual((ask["name"], ask["params"]), ("cancel_bid", {"offer": "7"}))
+        self.answer(ask, accepted=False, code="unknown")
+        self.assertEqual(self.server.receive()["type"], "done")
+        self.assertEqual(got[0].price, 12000)
+        self.assertEqual([a.accepted for a in got[1:]], [True, False])
+        with self.assertRaises(AttributeError):
+            delivery.markets.houses
+        with self.assertRaises(TypeError):
+            delivery.bid("7", 1, 2)
+        self.assertTrue({"bid", "take_loan", "markets", "orders"} <= set(delivery.__all__) & set(dir(delivery)))
+        self.assertFalse({"go_to", "car.go_to"} & set(delivery.__all__))
+
     def test_one_thread_at_a_time(self) -> None:
         both = threading.Barrier(2)
         values: list[int] = []
@@ -709,6 +751,43 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(self.server.receive()["type"], "done")
         self.assertEqual(got, [["13"], [], None, True, None, "not_in_stock"])
         self.assertEqual(self.errors, [])
+
+    def test_drivers(self) -> None:
+        got: list[Any] = []
+
+        @delivery.on.orders_changed
+        def changed(event):
+            mine = delivery.me.drivers
+            spare = [d for d in mine if d.car is None][0]
+            old = mine[delivery.me.cars["2"].driver]
+            got.extend([spare.name, old.salary, len(mine), "3" in mine, repr(old), delivery.can(spare.assign, delivery.me.cars["2"]).speed_now])
+            got.append(spare.assign(delivery.me.cars["2"], reason="faster").accepted)
+            got.append(old.dismiss().code)
+            old.unassign()
+            with self.assertRaisesRegex(KeyError, "the company has no driver 3"):
+                mine[3]
+            with self.assertRaisesRegex(AttributeError, "a driver has no 'mood'"):
+                spare.mood
+
+        self.start()
+        self.event(1, "orders_changed", added=[], taken=[], gone=[])
+        self.answer(self.server.receive(), value={"cars": [{"id": "2", "driver": "1"}], "drivers": [
+            {"id": "1", "name": "Ana", "car": "2", "starting": True, "salary": 10}, {"id": "7", "name": "Milan", "salary": 14}]})
+        ask = self.server.receive()
+        self.assertEqual((ask["name"], ask["params"]), ("can", {"command": {"name": "driver.assign", "params": {"driver": "7", "car": "2"}}}))
+        self.answer(ask, value={"tick": 9, "accepted": True, "speed_now": 12})
+        sent = self.server.receive()
+        self.assertEqual((sent["name"], sent["params"]), ("driver.assign", {"driver": "7", "car": "2", "reason": "faster"}))
+        self.answer(sent, accepted=True, command_id="1")
+        sent = self.server.receive()
+        self.assertEqual((sent["name"], sent["params"]), ("driver.dismiss", {"driver": "1"}))
+        self.answer(sent, accepted=False, code="starting")
+        sent = self.server.receive()
+        self.assertEqual((sent["name"], sent["params"]), ("driver.unassign", {"driver": "1"}))
+        self.answer(sent, accepted=True, command_id="2")
+        self.assertEqual(self.server.receive()["type"], "done")
+        self.assertEqual(self.errors, [])
+        self.assertEqual(got, ["Milan", 10, 2, False, "<driver 1>", 12, True, "starting"])
 
     def test_every_helper_is_there(self) -> None:
         """The game names the helpers, and they are written by hand in the core."""
