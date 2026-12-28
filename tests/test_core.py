@@ -49,13 +49,29 @@ class FakeServer:
         self.got: queue.Queue[dict] = queue.Queue()
         self.conn: socket.socket | None = None
         self.accepted = threading.Event()
-        threading.Thread(target=self._serve, daemon=True).start()
+        self.over = threading.Event()  # close() was called
+        self.settled = threading.Event()  # the thread has a connection, or will never have one
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
 
     def _serve(self) -> None:
+        # The listener must not be closed while this thread waits in accept. The system gives the
+        # number of a closed socket to the next one, and the thread of a finished test would then
+        # take the connection of the next test. So the thread waits a little at a time.
         try:
-            self.conn, _ = self.listener.accept()
+            self.listener.settimeout(0.05)
+            while self.conn is None:
+                if self.over.is_set():
+                    return  # the test is over, and nobody came
+                try:
+                    self.conn, _ = self.listener.accept()
+                except socket.timeout:
+                    pass
+            self.conn.setblocking(True)
         except OSError:
-            return  # the test is over, and nobody came
+            return
+        finally:
+            self.settled.set()
         lines = self.conn.makefile("rb")
         if self.secret:
             self.test.assertEqual(lines.readline(), self.secret)
@@ -76,11 +92,15 @@ class FakeServer:
         return message
 
     def close(self) -> None:
+        self.over.set()
+        self.settled.wait(3)
         if self.conn is not None:
             try:
                 self.conn.shutdown(socket.SHUT_RDWR)  # the reader's file keeps the socket open otherwise
             except OSError:
                 pass
+        self.thread.join(3)
+        if self.conn is not None:
             self.conn.close()
         self.listener.close()
 
