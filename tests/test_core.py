@@ -20,7 +20,7 @@ import tempfile
 import threading
 import time
 import unittest
-from typing import Any
+from typing import Any, Literal
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -1023,6 +1023,67 @@ class CoreTest(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("no game answers", done.stderr)
         self.assertNotIn("s3cret", done.stderr)
+
+    def test_actions_are_declared_called_and_answered(self) -> None:
+        @delivery.action(text="The most for a car", lowest=0, highest={"most": 500})
+        def bid(most: int, how: Literal["now", "later"], quietly: bool, note):
+            delivery.publish("most", most)
+            return f"{most} {how} {quietly} {note}"
+
+        @delivery.action
+        def stop():
+            """Stop buying."""
+
+        def loop() -> None:
+            try:
+                _core._program.run(self.server.path)
+            except (SystemExit, OSError, ValueError):
+                pass
+            except BaseException as e:  # noqa: BLE001 - shown to the test
+                self.errors.append(e)
+
+        threading.Thread(target=loop, daemon=True).start()
+        self.server.send({"type": "hello", "company": "1", "repository": "ana-k/cars", "city": "3", "tick": 0})
+        declared = []
+        for _ in range(2):
+            message = self.server.receive()
+            declared.append((message["name"], message["params"]))
+            self.answer(message, value={})
+        self.assertEqual(declared, [
+            ("declare_action", {"name": "bid", "text": "The most for a car", "parameters": [
+                {"name": "most", "type": "number", "lowest": 0, "highest": 500},
+                {"name": "how", "type": "choice", "choices": ["now", "later"]},
+                {"name": "quietly", "type": "switch"},
+                {"name": "note", "type": "text"}]}),
+            ("declare_action", {"name": "stop", "text": "Stop buying.", "parameters": []}),
+        ])
+        self.assertEqual(self.server.receive()["type"], "ready")
+
+        self.event(1, "action_called", call=7, action="bid", caller="cli", values={"most": 3, "how": "now", "quietly": True, "note": "n"})
+        published = self.server.receive()
+        self.assertEqual((published["name"], published["params"]), ("publish", {"name": "most", "value": "3"}))
+        self.answer(published, value={})
+        answered = self.server.receive()
+        self.assertEqual((answered["name"], answered["params"], answered["number"]), ("answer", {"call": 7, "value": "3 now True n"}, 1))
+        self.answer(answered, value={})
+        self.assertEqual(self.server.receive(), {"type": "done", "number": 1})
+
+        self.event(2, "action_called", call=8, action="stop", caller="ui", values={})  # it returns nothing
+        self.assertEqual(self.server.receive(), {"type": "done", "number": 2})
+        self.assertEqual(self.errors, [])
+
+    def test_an_action_the_game_cannot_take(self) -> None:
+        with self.assertRaisesRegex(delivery.DeliveryError, "the parameter x of the action half has to be"):
+            @delivery.action
+            def half(x: float):
+                pass
+
+        @delivery.action
+        def twice():
+            pass
+
+        with self.assertRaisesRegex(delivery.DeliveryError, "two actions with the name twice"):
+            delivery.action(twice)
 
 
 class CoreOverAPortTest(CoreTest):

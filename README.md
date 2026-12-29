@@ -109,3 +109,21 @@ It needs Python 3.10 or newer, and nothing but Python's standard library.
 ```sh
 python3 -m unittest discover -s tests
 ```
+
+## Actions
+
+A function can be an **action**. You, the CLI and an AI assistant can call it while the program
+runs. What it returns is the answer.
+
+```python
+from delivery import action, memory, publish
+
+@action(text="The most this company bids for a car", lowest=0, highest=20000)
+def set_highest_bid(amount: int):
+    memory["highest_bid"] = amount
+    publish("highest bid", amount)
+    return f"highest bid is now {amount}"
+```
+
+The type of a parameter says what a caller gives: `int`, `str`, `bool`, or `Literal["a", "b"]`.
+`publish` shows a value next to the actions.

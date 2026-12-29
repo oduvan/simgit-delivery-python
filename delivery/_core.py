@@ -157,6 +157,8 @@ class _Program:
     def __init__(self) -> None:
         # By the name of the event, and the limit when it has one.
         self.handlers: dict[tuple[str, int | None], Callable[[Any], Any]] = {}
+        # The actions by their names: what the game is told of each, and its function.
+        self.actions: dict[str, tuple[dict[str, Any], Callable[..., Any]]] = {}
         self.ready = False  # the game knows which events the program wants
         self.refused = ""  # why it does not take them
         self.line: _Line | None = None
@@ -216,6 +218,23 @@ class _Program:
         if there and not self.ready:
             raise DeliveryError(f"there are two handlers for the event {which}. Only one function gets it, so let it do both")
         self.handlers[name, limit] = handler
+
+    def declare(self, declared: dict[str, Any], function: Callable[..., Any]) -> None:
+        """Keep an action, and tell the game about it, at once when the program is connected."""
+        name = declared["name"]
+        if name in self.actions and not self.ready:
+            raise DeliveryError(f"there are two actions with the name {name}")
+        if self.line is not None:
+            self.operate("declare_action", declared)
+        self.actions[name] = declared, function
+
+    def call(self, name: str, values: dict[str, Any], number: int) -> None:
+        """Do a called action, and answer with what its function returns."""
+        if name not in self.actions:
+            return
+        result = self.actions[name][1](**values)
+        if result is not None:
+            self.operate("answer", {"call": number, "value": str(result)})
 
     def ask(self, message: dict[str, Any]) -> dict[str, Any]:
         """Send a message and wait for its answer. An event that comes meanwhile is handed out
@@ -297,6 +316,9 @@ class _Program:
         """Say which events the handlers want, and hand out events until the server closes the
         socket."""
         assert self.line is not None
+        if not self.ready:
+            for declared, _ in list(self.actions.values()):  # those from before there was a connection
+                self.operate("declare_action", declared)
         self.ready = True
         events = []
         for name, limit in self.handlers:
@@ -321,7 +343,9 @@ class _Program:
         name = event.get("name", "")
         handler = self.handlers.get((name, event.get("x") if name in _api.EVENTS_WITH_LIMIT else None))
         try:
-            if handler is not None:
+            if name == _api.EVENT_ACTION_CALLED and event.get("action") in self.actions:
+                self.call(event["action"], event.get("values") or {}, event["call"])
+            elif handler is not None:
                 handler(_event(event))
         except Exception as e:  # a player's handler may fail in any way
             self.failed(e, number=message.get("number"))
@@ -459,6 +483,74 @@ def _id(value: Any) -> str:
     if hasattr(value, "id"):
         value = value.id
     return str(value)
+
+
+# Actions -------------------------------------------------------------------------------
+
+
+def action(function: Callable[..., Any] | None = None, *, text: str = "", lowest: Any = None, highest: Any = None,
+           choices: dict[str, list[str]] | None = None) -> Any:
+    """Make a function an action, which you, the CLI and an AI assistant can call while the program runs:
+
+        @action(text="The most this company bids for a car", lowest=0, highest=20000)
+        def set_highest_bid(amount: int):
+            memory["highest_bid"] = amount
+            return f"highest bid is now {amount}"
+
+    The action has the name of the function, and its parameters are those of the function. The type of a
+    parameter says what a caller gives: int a whole number, str a text, bool yes or no, and
+    Literal["a", "b"] one of the choices. A list that the code makes is given with choices={"name": [...]}.
+    lowest and highest are for the numbers: one limit for all, or a dict by the name of the parameter.
+    What the function returns is the answer that the caller sees."""
+
+    def declare(function: Callable[..., Any]) -> Callable[..., Any]:
+        _program.declare(_declared(function, text, lowest, highest, choices or {}), function)
+        return function
+
+    return declare if function is None else declare(function)
+
+
+def _declared(function: Callable[..., Any], text: str, lowest: Any, highest: Any,
+              choices: dict[str, list[str]]) -> dict[str, Any]:
+    name = function.__name__
+    try:
+        hints = typing.get_type_hints(function)
+    except NameError as e:
+        raise DeliveryError(f"the types of the action {name} cannot be read: {e}") from e
+    parameters = []
+    code = function.__code__
+    for parameter in code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]:
+        hint = hints.get(parameter, str)
+        one: dict[str, Any] = {"name": parameter}
+        if parameter in choices:
+            one.update(type="choice", choices=[str(c) for c in choices[parameter]])
+        elif typing.get_origin(hint) is typing.Literal and all(isinstance(c, str) for c in typing.get_args(hint)):
+            one.update(type="choice", choices=list(typing.get_args(hint)))
+        elif hint is bool:
+            one["type"] = "switch"
+        elif hint is int:
+            one["type"] = "number"
+            for key, limit in (("lowest", lowest), ("highest", highest)):
+                if isinstance(limit, dict):
+                    limit = limit.get(parameter)
+                if limit is not None:
+                    one[key] = _whole(limit, f"the {key} value of {parameter}")
+        elif hint is str:
+            one["type"] = "text"
+        else:
+            raise DeliveryError(f"the parameter {parameter} of the action {name} has to be an int, a str, a bool "
+                                'or a Literal["a", "b"] of texts')
+        parameters.append(one)
+    said: dict[str, Any] = {"name": name, "parameters": parameters}
+    if text or function.__doc__:
+        said["text"] = text or " ".join((function.__doc__ or "").split())
+    return said
+
+
+def publish(name: str, value: Any) -> None:
+    """Show a value next to the actions, such as publish("delivered today", 12). A value is text; anything
+    else is written as its text."""
+    _program.operate("publish", {"name": name, "value": str(value)})
 
 
 # What a player uses --------------------------------------------------------------------
