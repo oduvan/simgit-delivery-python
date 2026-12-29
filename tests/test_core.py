@@ -724,6 +724,32 @@ class CoreTest(unittest.TestCase):
             "by id": (10, 90, 3, True, False, None, "<order 12>"), "of the second": [], "from a road": "22", "the same": ["10", "11", "12"],
             "businesses": [("6", "Storage North", 700)]})
 
+    def test_a_business_takes_the_commands_of_its_kind(self) -> None:
+        got: list[Any] = []
+
+        @delivery.on.idle
+        def run(event):
+            from delivery import businesses
+            shop = businesses["3"]
+            got.append(shop.set_retail_price("1", 60))
+            got.append(shop.use_built_in("retail_price"))
+            with self.assertRaisesRegex(AttributeError, "a business has no 'set_stock_plan'"):
+                shop.set_stock_plan("1", 5)
+
+        self.start()
+        self.event(1, "idle", car="1")
+        read = self.server.receive()
+        self.assertEqual(read["name"], "businesses")
+        self.answer(read, value=[{"id": "3", "kind": "shop", "name": "Baker 12", "stock": []}])
+        sent = self.server.receive()
+        self.assertEqual((sent["name"], sent["params"]), ("shop.set_retail_price", {"shop": "3", "item": "1", "price": 60}))
+        self.answer(sent, accepted=True, command_id="1")
+        sent = self.server.receive()
+        self.assertEqual((sent["name"], sent["params"]), ("business.use_built_in", {"business": "3", "setting": "retail_price"}))
+        self.answer(sent, accepted=True, command_id="2")
+        self.assertEqual(self.server.receive()["type"], "done")
+        self.assertEqual(self.errors, [])
+
     def test_a_car_that_has_all(self) -> None:
         got: list[Any] = []
 

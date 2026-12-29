@@ -601,8 +601,11 @@ class _Thing:
             raise AttributeError(name)
         if hasattr(self._fields, name):
             return getattr(self._fields, name)
-        if f"{self._kind}.{name}" in _api.COMMANDS:
-            return _CommandMethod(self._game, f"{self._kind}.{name}", **{self._kind: self._fields.id})
+        # A business also takes the commands of its own kind: shop.set_retail_price(…).
+        kinds = [self._kind, getattr(self._fields, "kind", None)] if self._kind == "business" else [self._kind]
+        for kind in kinds:
+            if kind and f"{kind}.{name}" in _api.COMMANDS:
+                return _CommandMethod(self._game, f"{kind}.{name}", **{kind: self._fields.id})
         help = f". {name}(…) is a call of its own: from delivery import {name}" if name in _api.COMMANDS else ""
         raise AttributeError(f"{'an' if self._kind[0] in 'aeiou' else 'a'} {self._kind} has no {name!r}{help}")
 
